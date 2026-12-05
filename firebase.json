@@ -11,6 +11,7 @@
         "supportEmail": "sagizu@gmail.com",
         "authorizedRedirectUris": [
           "https://bookmate-family-app.firebaseapp.com/__/auth/handler",
+          "https://bookmate-il.vercel.app",
           "https://bookmate-ivory.vercel.app",
           "http://localhost:3000"
         ]
