@@ -22,6 +22,9 @@ export interface Book {
   title: string;
   author: string;
   genre: string | null;
+  pages: number | null;
+  englishTitle: string | null;
+  englishAuthor: string | null;
   coverUrl: string | null;
   rating: number | null; // 1..10
   status: BookStatus;
@@ -93,6 +96,9 @@ export interface EvritAvailability {
 export interface RecommendationItem {
   title: string;
   author: string;
+  englishTitle?: string | null;
+  englishAuthor?: string | null;
+  goodreadsUrl?: string;
   reason: string;
   shortSynopsis: string;
   genre: string;

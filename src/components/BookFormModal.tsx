@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Check,
+  ExternalLink,
+  FileText,
   Loader2,
   Search,
   Trash2,
@@ -13,6 +15,7 @@ import {
 } from "lucide-react";
 import { BookCover } from "@/components/BookCover";
 import { RatingPicker } from "@/components/RatingPicker";
+import { buildGoodreadsUrl } from "@/lib/catalogs";
 import type { BookWriteInput } from "@/lib/firestore-client";
 import {
   BOOK_GENRES,
@@ -43,6 +46,11 @@ const SOURCE_OPTIONS: Array<{ value: BookSource; label: string }> = [
   { value: "other", label: "אחר" },
 ];
 
+interface CachedSearch {
+  results: SearchBookResult[];
+  suggestions: string[];
+}
+
 export function BookFormModal({
   open,
   editingBook,
@@ -52,13 +60,17 @@ export function BookFormModal({
 }: BookFormModalProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<SearchBookResult[]>([]);
+  const [suggestions, setSuggestions] = useState<string[]>([]);
   const [searching, setSearching] = useState(false);
   const [showDropdown, setShowDropdown] = useState(false);
 
   const [title, setTitle] = useState("");
   const [author, setAuthor] = useState("");
   const [genre, setGenre] = useState<string | null>(null);
-  const [detectingGenre, setDetectingGenre] = useState(false);
+  const [pages, setPages] = useState<string>("");
+  const [englishTitle, setEnglishTitle] = useState<string | null>(null);
+  const [englishAuthor, setEnglishAuthor] = useState<string | null>(null);
+  const [detectingMeta, setDetectingMeta] = useState(false);
   const [coverUrl, setCoverUrl] = useState<string | null>(null);
   const [rating, setRating] = useState<number | null>(null);
   const [status, setStatus] = useState<BookStatus>("read");
@@ -72,21 +84,25 @@ export function BookFormModal({
   const [error, setError] = useState<string | null>(null);
 
   const searchAbortRef = useRef<AbortController | null>(null);
-  const searchCacheRef = useRef<Map<string, SearchBookResult[]>>(new Map());
-  const genreAbortRef = useRef<AbortController | null>(null);
+  const searchCacheRef = useRef<Map<string, CachedSearch>>(new Map());
+  const metaAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setError(null);
     setSearchQuery("");
     setSearchResults([]);
+    setSuggestions([]);
     setShowDropdown(false);
-    setDetectingGenre(false);
+    setDetectingMeta(false);
 
     if (editingBook) {
       setTitle(editingBook.title);
       setAuthor(editingBook.author);
       setGenre(editingBook.genre || null);
+      setPages(editingBook.pages ? String(editingBook.pages) : "");
+      setEnglishTitle(editingBook.englishTitle || null);
+      setEnglishAuthor(editingBook.englishAuthor || null);
       setCoverUrl(editingBook.coverUrl);
       setRating(editingBook.rating);
       setStatus(editingBook.status);
@@ -98,6 +114,9 @@ export function BookFormModal({
       setTitle("");
       setAuthor("");
       setGenre(null);
+      setPages("");
+      setEnglishTitle(null);
+      setEnglishAuthor(null);
       setCoverUrl(null);
       setRating(null);
       setStatus("read");
@@ -108,19 +127,21 @@ export function BookFormModal({
     }
   }, [open, editingBook]);
 
-  // Fast debounced autocomplete search with client-side caching
+  // Fast debounced prefix autocomplete with client-side cache & suggestions
   useEffect(() => {
     if (!open || editingBook) return;
     const q = searchQuery.trim();
     if (q.length < 2) {
       setSearchResults([]);
+      setSuggestions([]);
       setSearching(false);
       return;
     }
 
     const cached = searchCacheRef.current.get(q);
     if (cached) {
-      setSearchResults(cached);
+      setSearchResults(cached.results);
+      setSuggestions(cached.suggestions);
       setShowDropdown(true);
       setSearching(false);
       return;
@@ -131,6 +152,7 @@ export function BookFormModal({
       const ctrl = new AbortController();
       searchAbortRef.current = ctrl;
       setSearching(true);
+      setShowDropdown(true);
 
       try {
         const res = await fetch(
@@ -138,45 +160,67 @@ export function BookFormModal({
           { signal: ctrl.signal }
         );
         if (!res.ok) throw new Error("Search failed");
-        const data = (await res.json()) as { results?: SearchBookResult[] };
-        const items = data.results || [];
-        searchCacheRef.current.set(q, items);
-        setSearchResults(items);
+        const data = (await res.json()) as {
+          results?: SearchBookResult[];
+          suggestions?: string[];
+        };
+        const payload: CachedSearch = {
+          results: data.results || [],
+          suggestions: data.suggestions || [],
+        };
+        searchCacheRef.current.set(q, payload);
+        setSearchResults(payload.results);
+        setSuggestions(payload.suggestions);
         setShowDropdown(true);
       } catch (err) {
         if ((err as Error).name !== "AbortError") {
           setSearchResults([]);
+          setSuggestions([]);
         }
       } finally {
         setSearching(false);
       }
-    }, 180);
+    }, 200);
 
     return () => clearTimeout(timer);
   }, [searchQuery, open, editingBook]);
 
-  const detectGenreInBackground = async (bookTitle: string, bookAuthor: string) => {
+  const detectMetadataInBackground = async (
+    bookTitle: string,
+    bookAuthor: string,
+    keepExistingGenre = false
+  ) => {
     if (!bookTitle.trim()) return;
-    genreAbortRef.current?.abort();
+    metaAbortRef.current?.abort();
     const ctrl = new AbortController();
-    genreAbortRef.current = ctrl;
-    setDetectingGenre(true);
+    metaAbortRef.current = ctrl;
+    setDetectingMeta(true);
 
     try {
       const params = new URLSearchParams({ title: bookTitle.trim() });
       if (bookAuthor.trim()) params.set("author", bookAuthor.trim());
-      const res = await fetch(`/api/books/genre?${params.toString()}`, {
+      const res = await fetch(`/api/books/metadata?${params.toString()}`, {
         signal: ctrl.signal,
       });
       if (!res.ok) return;
-      const data = (await res.json()) as { genre?: string | null };
-      if (data.genre) {
+      const data = (await res.json()) as {
+        genre?: string | null;
+        pages?: number | null;
+        englishTitle?: string | null;
+        englishAuthor?: string | null;
+      };
+      if (data.genre && !keepExistingGenre) {
         setGenre(data.genre);
       }
+      if (data.pages) {
+        setPages((prev) => (prev ? prev : String(data.pages)));
+      }
+      if (data.englishTitle) setEnglishTitle(data.englishTitle);
+      if (data.englishAuthor) setEnglishAuthor(data.englishAuthor);
     } catch {
       // Ignore abort / network errors
     } finally {
-      setDetectingGenre(false);
+      setDetectingMeta(false);
     }
   };
 
@@ -186,16 +230,17 @@ export function BookFormModal({
     setTitle(item.title);
     setAuthor(item.author);
     setCoverUrl(item.coverUrl);
+    setPages("");
+    setEnglishTitle(null);
+    setEnglishAuthor(null);
     if (item.libbyId) {
       setLibbyId(item.libbyId);
       setSource("libby");
     }
-    if (item.genre) {
-      setGenre(item.genre);
-    } else {
-      setGenre(null);
-      void detectGenreInBackground(item.title, item.author);
-    }
+    const hasGenre = Boolean(item.genre);
+    setGenre(item.genre || null);
+    // Always fetch pages + official English title (for Goodreads) + genre if missing
+    void detectMetadataInBackground(item.title, item.author, hasGenre);
     setSearchQuery("");
     setShowDropdown(false);
   };
@@ -207,6 +252,8 @@ export function BookFormModal({
       return;
     }
 
+    const parsedPages = pages.trim() ? parseInt(pages.trim(), 10) : null;
+
     setSaving(true);
     setError(null);
     try {
@@ -215,6 +262,12 @@ export function BookFormModal({
           title: title.trim(),
           author: author.trim(),
           genre,
+          pages:
+            parsedPages && Number.isFinite(parsedPages) && parsedPages > 0
+              ? parsedPages
+              : null,
+          englishTitle,
+          englishAuthor,
           coverUrl,
           rating: status === "want_to_read" ? null : rating,
           status,
@@ -256,6 +309,10 @@ export function BookFormModal({
     }
   };
 
+  const goodreadsPreviewUrl = title.trim()
+    ? buildGoodreadsUrl(title, author, englishTitle, englishAuthor)
+    : null;
+
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-[2px] p-0 sm:p-4">
       <div
@@ -285,12 +342,12 @@ export function BookFormModal({
           onSubmit={handleSubmit}
           className="flex-1 overflow-y-auto px-5 py-4 space-y-5"
         >
-          {/* Fast Autocomplete Search (for new books) */}
+          {/* Fast Prefix Autocomplete Search (for new books) */}
           {!editingBook && (
             <div className="space-y-2 relative">
               <label className="text-xs font-semibold text-[#6C6259] flex items-center gap-1.5">
                 <Search className="w-3.5 h-3.5 text-[#B85038]" />
-                חיפוש מהיר (ממלא אוטומטית שם, מחבר, כריכה וז&apos;אנר)
+                חיפוש מהיר (השלמה אוטומטית לשם, מחבר, כריכה, ז&apos;אנר ועמודים)
               </label>
               <div className="relative">
                 <input
@@ -298,9 +355,11 @@ export function BookFormModal({
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   onFocus={() => {
-                    if (searchResults.length > 0) setShowDropdown(true);
+                    if (searchResults.length > 0 || suggestions.length > 0) {
+                      setShowDropdown(true);
+                    }
                   }}
-                  placeholder="הקלד/י שם ספר או מחבר בעברית..."
+                  placeholder="התחל/י להקליד שם ספר או מחבר (למשל: סיפור מצ)..."
                   className="w-full h-11 pr-10 pl-10 rounded-xl bg-white border border-[#DED3C3] focus:border-[#B85038] focus:ring-2 focus:ring-[#B85038]/15 outline-none text-sm"
                 />
                 <Search className="w-4 h-4 text-[#9B8F82] absolute right-3.5 top-3.5" />
@@ -309,57 +368,78 @@ export function BookFormModal({
                 )}
               </div>
 
-              {showDropdown && searchResults.length > 0 && (
-                <div className="bg-white rounded-2xl border border-[#EAE1D4] shadow-lg max-h-60 overflow-y-auto divide-y divide-[#F2ECE2]">
-                  {searchResults.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => handleSelectResult(item)}
-                      className="w-full flex items-center gap-3 p-2.5 text-right hover:bg-[#FAF7F2] transition-colors"
-                    >
-                      <BookCover
-                        title={item.title}
-                        author={item.author}
-                        coverUrl={item.coverUrl}
-                        size="sm"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <p className="font-semibold text-sm text-[#231F1D] truncate">
-                          {item.title}
-                        </p>
-                        <p className="text-xs text-[#6C6259] truncate">
-                          {item.author || "מחבר לא צוין"}
-                        </p>
-                        <div className="flex items-center gap-1.5 flex-wrap mt-1">
-                          {item.source === "libby" ? (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#285D4D] bg-[#285D4D]/10 px-2 py-0.5 rounded-full">
-                              קיים בליבי בית אריאלה
-                              {item.libbyAvailable ? " · זמין!" : ""}
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#6C6259] bg-[#F4EFE7] px-2 py-0.5 rounded-full">
-                              {item.source === "steimatzky"
-                                ? "קטלוג ספרים בעברית"
-                                : "מאגר סימניה"}
-                            </span>
-                          )}
-                          {item.genre && (
-                            <span className="text-[10px] font-medium text-[#B85038] bg-[#B85038]/10 px-2 py-0.5 rounded-full">
-                              {item.genre}
-                            </span>
-                          )}
-                        </div>
+              {showDropdown &&
+                (suggestions.length > 0 || searchResults.length > 0) && (
+                  <div className="bg-white rounded-2xl border border-[#EAE1D4] shadow-lg max-h-72 overflow-y-auto divide-y divide-[#F2ECE2]">
+                    {/* Tappable prefix completion chips */}
+                    {suggestions.length > 0 && (
+                      <div className="p-2.5 bg-[#FAF7F2]/70 flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[10px] font-semibold text-[#6C6259]">
+                          השלמות:
+                        </span>
+                        {suggestions.slice(0, 4).map((s) => (
+                          <button
+                            key={s}
+                            type="button"
+                            onClick={() => setSearchQuery(s)}
+                            className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-white border border-[#DED3C3] hover:border-[#B85038] text-[#231F1D] transition-colors"
+                          >
+                            {s}
+                          </button>
+                        ))}
                       </div>
-                    </button>
-                  ))}
-                </div>
-              )}
+                    )}
+
+                    {searchResults.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => handleSelectResult(item)}
+                        className="w-full flex items-center gap-3 p-2.5 text-right hover:bg-[#FAF7F2] transition-colors"
+                      >
+                        <BookCover
+                          title={item.title}
+                          author={item.author}
+                          coverUrl={item.coverUrl}
+                          size="sm"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="font-semibold text-sm text-[#231F1D] truncate">
+                            {item.title}
+                          </p>
+                          <p className="text-xs text-[#6C6259] truncate">
+                            {item.author || "מחבר לא צוין"}
+                          </p>
+                          <div className="flex items-center gap-1.5 flex-wrap mt-1">
+                            {item.source === "libby" ? (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#285D4D] bg-[#285D4D]/10 px-2 py-0.5 rounded-full">
+                                קיים בליבי בית אריאלה
+                                {item.libbyAvailable ? " · זמין!" : ""}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#6C6259] bg-[#F4EFE7] px-2 py-0.5 rounded-full">
+                                {item.source === "steimatzky"
+                                  ? "קטלוג ספרים בעברית"
+                                  : "מאגר סימניה"}
+                              </span>
+                            )}
+                            {item.genre && (
+                              <span className="text-[10px] font-medium text-[#B85038] bg-[#B85038]/10 px-2 py-0.5 rounded-full">
+                                {item.genre}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
 
               {showDropdown &&
                 !searching &&
                 searchQuery.trim().length >= 2 &&
-                searchResults.length === 0 && (
+                searchResults.length === 0 &&
+                suggestions.length === 0 && (
                   <p className="text-xs text-[#6C6259] px-1">
                     לא נמצאו תוצאות אוטומטיות — אפשר פשוט להזין את הפרטים ידנית למטה.
                   </p>
@@ -410,21 +490,23 @@ export function BookFormModal({
               <label className="text-sm font-medium text-[#231F1D] flex items-center gap-1.5">
                 <Tag className="w-3.5 h-3.5 text-[#B85038]" />
                 ז&apos;אנר
-                {detectingGenre && (
+                {detectingMeta && (
                   <span className="text-[11px] font-normal text-[#B85038] inline-flex items-center gap-1">
                     <Loader2 className="w-3 h-3 animate-spin" />
-                    מזהה אוטומטית...
+                    משלים ז&apos;אנר, עמודים ו-Goodreads...
                   </span>
                 )}
               </label>
-              {title.trim().length >= 2 && !detectingGenre && (
+              {title.trim().length >= 2 && !detectingMeta && (
                 <button
                   type="button"
-                  onClick={() => void detectGenreInBackground(title, author)}
+                  onClick={() =>
+                    void detectMetadataInBackground(title, author, false)
+                  }
                   className="text-[11px] font-semibold text-[#B85038] hover:underline inline-flex items-center gap-1"
                 >
                   <Sparkles className="w-3 h-3" />
-                  זהה ז&apos;אנר אוטומטית
+                  השלם פרטים אוטומטית
                 </button>
               )}
             </div>
@@ -447,6 +529,42 @@ export function BookFormModal({
                 );
               })}
             </div>
+          </div>
+
+          {/* Pages + Goodreads Preview Row */}
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="bg-white px-3.5 py-2.5 rounded-xl border border-[#EAE1D4] flex items-center justify-between gap-2">
+              <label className="text-xs font-medium text-[#6C6259] inline-flex items-center gap-1 shrink-0">
+                <FileText className="w-3.5 h-3.5 text-[#9B8F82]" />
+                עמודים
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={10000}
+                inputMode="numeric"
+                value={pages}
+                onChange={(e) => setPages(e.target.value)}
+                placeholder="למשל 320"
+                className="w-20 text-left text-xs font-semibold bg-[#FAF7F2] px-2 py-1 rounded-lg border border-[#E5DACB] outline-none"
+              />
+            </div>
+
+            {goodreadsPreviewUrl ? (
+              <a
+                href={goodreadsPreviewUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="bg-[#F4EFE7] hover:bg-[#EAE1D4] px-3.5 py-2.5 rounded-xl border border-[#E2D6C5] flex items-center justify-center gap-1.5 text-xs font-semibold text-[#5B442A] transition-colors"
+              >
+                <span>Goodreads</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            ) : (
+              <div className="bg-[#FAF7F2] px-3.5 py-2.5 rounded-xl border border-dashed border-[#E2D6C5] flex items-center justify-center text-[11px] text-[#9B8F82]">
+                קישור Goodreads
+              </div>
+            )}
           </div>
 
           {/* Status */}

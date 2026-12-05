@@ -64,6 +64,9 @@ rules_version = '2';
 //   - source: string | null (optional/nullable, enum: 'evrit' | 'libby' | 'print' | 'other')
 //   - libbyId: string | null (optional/nullable, <= 100 chars) - external Libby identifier
 //   - finishedAt: string | null (optional/nullable, <= 30 chars) - completion date string
+//   - pages: int | null (optional/nullable, integer 1..10000) - total page count
+//   - englishTitle: string | null (optional/nullable, <= 250 chars) - English book title
+//   - englishAuthor: string | null (optional/nullable, <= 200 chars) - English book author
 //   - createdAt: timestamp (required, immutable on update)
 //   - updatedAt: timestamp (required)
 //
@@ -220,6 +223,7 @@ service cloud.firestore {
       return hasOnlyAllowedFields([
                'title', 'author', 'coverUrl', 'rating', 'status',
                'notes', 'genre', 'source', 'libbyId', 'finishedAt',
+               'pages', 'englishTitle', 'englishAuthor',
                'createdAt', 'updatedAt'
              ]) &&
              hasRequiredFields(['title', 'author', 'status', 'notes', 'createdAt', 'updatedAt']) &&
@@ -238,6 +242,11 @@ service cloud.firestore {
               (data.source is string && data.source in ['evrit', 'libby', 'print', 'other'])) &&
              isValidOptionalNullableString(data, 'libbyId', 100) &&
              isValidOptionalNullableString(data, 'finishedAt', 30) &&
+             (!('pages' in data) ||
+              data.pages == null ||
+              (data.pages is int && data.pages >= 1 && data.pages <= 10000)) &&
+             isValidOptionalNullableString(data, 'englishTitle', 250) &&
+             isValidOptionalNullableString(data, 'englishAuthor', 200) &&
              data.createdAt is timestamp &&
              data.updatedAt is timestamp;
     }

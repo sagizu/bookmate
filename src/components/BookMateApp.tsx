@@ -11,6 +11,7 @@ import {
   type User,
 } from "firebase/auth";
 import {
+  BarChart3,
   BookOpen,
   Library,
   Loader2,
@@ -24,6 +25,7 @@ import { BookFormModal } from "@/components/BookFormModal";
 import { FamilySettingsModal } from "@/components/FamilySettingsModal";
 import { LibraryTab } from "@/components/LibraryTab";
 import { RecommendationsTab } from "@/components/RecommendationsTab";
+import { StatsTab } from "@/components/StatsTab";
 import { auth, googleProvider } from "@/lib/firebase";
 import {
   checkIsHouseholdMember,
@@ -44,7 +46,7 @@ import type {
   UserProfile,
 } from "@/types/book";
 
-type ActiveTab = "library" | "recommend";
+type ActiveTab = "library" | "recommend" | "stats";
 
 export function BookMateApp() {
   const [user, setUser] = useState<User | null>(null);
@@ -303,6 +305,9 @@ export function BookMateApp() {
       title: book.title,
       author: book.author,
       genre: book.genre,
+      pages: book.pages,
+      englishTitle: book.englishTitle,
+      englishAuthor: book.englishAuthor,
       coverUrl: book.coverUrl,
       rating: null,
       status: "want_to_read",
@@ -320,6 +325,9 @@ export function BookMateApp() {
       title: rec.title,
       author: rec.author,
       genre: rec.genre || null,
+      pages: null,
+      englishTitle: rec.englishTitle || null,
+      englishAuthor: rec.englishAuthor || null,
       coverUrl: rec.coverUrl,
       rating: null,
       status: "want_to_read",
@@ -495,7 +503,7 @@ export function BookMateApp() {
             onCopyToMyWantToRead={handleCopyPartnerBook}
             onGoToRecommend={() => setActiveTab("recommend")}
           />
-        ) : (
+        ) : activeTab === "recommend" ? (
           <RecommendationsTab
             books={myBooks}
             dismissed={dismissed}
@@ -503,12 +511,24 @@ export function BookMateApp() {
             onSaveWantToRead={handleSaveRecommendation}
             onDismissItem={handleDismissRecommendation}
           />
+        ) : (
+          <StatsTab
+            books={myBooks}
+            userName={
+              isGuest ? "אורח" : user.displayName || user.email || "קורא/ת"
+            }
+            onEditBook={(book) => {
+              setEditingBook(book);
+              setFormOpen(true);
+            }}
+            onNotify={showToast}
+          />
         )}
       </main>
 
       {/* Bottom Navigation Bar */}
       <nav className="fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#EAE1D4] safe-bottom">
-        <div className="max-w-2xl mx-auto px-4 pt-2 pb-1 grid grid-cols-3 items-center gap-2">
+        <div className="max-w-2xl mx-auto px-3 pt-2 pb-1 grid grid-cols-4 items-center gap-1.5">
           <button
             type="button"
             onClick={() => setActiveTab("library")}
@@ -522,22 +542,19 @@ export function BookMateApp() {
             <span className="text-[11px] mt-0.5">הספרייה</span>
           </button>
 
-          {/* Center Add Book Button */}
-          <div className="flex justify-center">
-            <button
-              type="button"
-              onClick={() => {
-                setViewingUid(user.uid);
-                setEditingBook(null);
-                setFormOpen(true);
-              }}
-              aria-label="הוספת ספר"
-              className="h-12 px-5 rounded-2xl bg-[#B85038] hover:bg-[#973D28] text-white font-semibold text-xs inline-flex items-center gap-1.5 shadow-md active:scale-95 transition-all"
-            >
-              <Plus className="w-5 h-5" />
-              <span>הוסף ספר</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setViewingUid(user.uid);
+              setEditingBook(null);
+              setFormOpen(true);
+            }}
+            aria-label="הוספת ספר"
+            className="h-11 mx-1 rounded-2xl bg-[#B85038] hover:bg-[#973D28] text-white font-semibold text-xs inline-flex items-center justify-center gap-1 shadow-sm active:scale-95 transition-all"
+          >
+            <Plus className="w-4 h-4" />
+            <span>הוסף</span>
+          </button>
 
           <button
             type="button"
@@ -550,6 +567,19 @@ export function BookMateApp() {
           >
             <Sparkles className="w-5 h-5" />
             <span className="text-[11px] mt-0.5">המלצות AI</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("stats")}
+            className={`flex flex-col items-center justify-center py-1.5 rounded-2xl transition-colors ${
+              activeTab === "stats"
+                ? "text-[#B85038] font-bold"
+                : "text-[#6C6259] hover:text-[#231F1D]"
+            }`}
+          >
+            <BarChart3 className="w-5 h-5" />
+            <span className="text-[11px] mt-0.5">סיכום</span>
           </button>
         </div>
       </nav>

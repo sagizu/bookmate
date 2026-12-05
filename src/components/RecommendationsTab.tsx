@@ -13,6 +13,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { BookCover } from "@/components/BookCover";
+import { buildGoodreadsUrl } from "@/lib/catalogs";
 import {
   MOOD_OPTIONS,
   type Book,
@@ -235,6 +236,14 @@ export function RecommendationsTab({
             const isSaved = savedTitles.has(rec.title);
             const libbyLink = rec.libby.directUrl || rec.libby.searchUrl;
             const evritLink = rec.evrit.directUrl || rec.evrit.searchUrl;
+            const goodreadsLink =
+              rec.goodreadsUrl ||
+              buildGoodreadsUrl(
+                rec.title,
+                rec.author,
+                rec.englishTitle,
+                rec.englishAuthor
+              );
 
             return (
               <article
@@ -319,7 +328,7 @@ export function RecommendationsTab({
                   )}
                 </div>
 
-                {/* Catalog Links (e-vrit & Libby Beit Ariela) */}
+                {/* Catalog Links (e-vrit, Libby Beit Ariela & Goodreads) */}
                 <div className="grid grid-cols-2 gap-2">
                   <a
                     href={evritLink}
@@ -349,6 +358,16 @@ export function RecommendationsTab({
                     <ExternalLink className="w-3.5 h-3.5" />
                   </a>
                 </div>
+
+                <a
+                  href={goodreadsLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full h-9 rounded-xl bg-[#F4EFE7] hover:bg-[#EAE1D4] text-[#5B442A] border border-[#E2D6C5] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <span>ביקורות ודירוג ב-Goodreads</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
 
                 {/* Save / Dismiss Feedback */}
                 <div className="flex items-center gap-2 pt-0.5">

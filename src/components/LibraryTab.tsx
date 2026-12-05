@@ -13,6 +13,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { BookCover } from "@/components/BookCover";
+import { buildGoodreadsUrl } from "@/lib/catalogs";
 import type { Book, BookStatus, UserProfile } from "@/types/book";
 
 interface LibraryTabProps {
@@ -321,6 +322,12 @@ export function LibraryTab({
             const libbyUrl = book.libbyId
               ? `https://telaviv.overdrive.com/media/${encodeURIComponent(book.libbyId)}`
               : `https://telaviv.overdrive.com/search?query=${encodeURIComponent(book.title)}`;
+            const goodreadsUrl = buildGoodreadsUrl(
+              book.title,
+              book.author,
+              book.englishTitle,
+              book.englishAuthor
+            );
 
             return (
               <div
@@ -391,45 +398,75 @@ export function LibraryTab({
                           {srcBadge.text}
                         </span>
                       )}
+                      {book.pages && (
+                        <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#FAF7F2] text-[#6C6259] border border-[#EAE1D4]">
+                          {book.pages} עמ׳
+                        </span>
+                      )}
                     </div>
 
                     {!isViewingSelf ? (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onCopyToMyWantToRead(book);
-                        }}
-                        className="text-[11px] font-semibold text-[#B85038] bg-[#B85038]/10 hover:bg-[#B85038]/15 px-2.5 py-1 rounded-lg inline-flex items-center gap-1"
-                      >
-                        <BookmarkPlus className="w-3.5 h-3.5" />
-                        שמירה אצלי
-                      </button>
-                    ) : book.status === "want_to_read" ? (
                       <div
                         className="flex items-center gap-1.5"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <a
-                          href={evritUrl}
+                          href={goodreadsUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="text-[10px] font-semibold text-[#2F4B8C] bg-[#2F4B8C]/10 px-2 py-1 rounded-lg inline-flex items-center gap-0.5"
+                          className="text-[10px] font-semibold text-[#5B442A] bg-[#F4EFE7] px-2 py-1 rounded-lg inline-flex items-center gap-0.5"
                         >
-                          עברית
+                          GR
                           <ExternalLink className="w-2.5 h-2.5" />
                         </a>
+                        <button
+                          type="button"
+                          onClick={() => onCopyToMyWantToRead(book)}
+                          className="text-[11px] font-semibold text-[#B85038] bg-[#B85038]/10 hover:bg-[#B85038]/15 px-2.5 py-1 rounded-lg inline-flex items-center gap-1"
+                        >
+                          <BookmarkPlus className="w-3.5 h-3.5" />
+                          שמירה אצלי
+                        </button>
+                      </div>
+                    ) : (
+                      <div
+                        className="flex items-center gap-1.5"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {book.status === "want_to_read" && (
+                          <>
+                            <a
+                              href={evritUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[10px] font-semibold text-[#2F4B8C] bg-[#2F4B8C]/10 px-2 py-1 rounded-lg inline-flex items-center gap-0.5"
+                            >
+                              עברית
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
+                            <a
+                              href={libbyUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[10px] font-semibold text-[#285D4D] bg-[#285D4D]/10 px-2 py-1 rounded-lg inline-flex items-center gap-0.5"
+                            >
+                              ליבי
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
+                          </>
+                        )}
                         <a
-                          href={libbyUrl}
+                          href={goodreadsUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="text-[10px] font-semibold text-[#285D4D] bg-[#285D4D]/10 px-2 py-1 rounded-lg inline-flex items-center gap-0.5"
+                          title="צפייה ב-Goodreads"
+                          className="text-[10px] font-semibold text-[#5B442A] bg-[#F4EFE7] hover:bg-[#EAE1D4] px-2 py-1 rounded-lg inline-flex items-center gap-0.5 transition-colors"
                         >
-                          ליבי
+                          Goodreads
                           <ExternalLink className="w-2.5 h-2.5" />
                         </a>
                       </div>
-                    ) : null}
+                    )}
                   </div>
                 </div>
               </div>

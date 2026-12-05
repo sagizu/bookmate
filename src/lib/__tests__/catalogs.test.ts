@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildEvritSearchUrl,
+  buildGoodreadsUrl,
   buildLibbyDirectUrl,
   buildLibbySearchUrl,
   cleanHebrewTitle,
@@ -46,6 +47,14 @@ describe("catalogs Hebrew helpers", () => {
     );
     expect(buildLibbyDirectUrl("3044239")).toBe(
       "https://telaviv.overdrive.com/media/3044239"
+    );
+    expect(
+      buildGoodreadsUrl("סיפור מצחיק", "אמילי הנרי", "Funny Story", "Emily Henry")
+    ).toBe(
+      "https://www.goodreads.com/search?q=Funny%20Story%20Emily%20Henry"
+    );
+    expect(buildGoodreadsUrl("חוכמת הבייגלה", "אילן הייטנר", null, null)).toBe(
+      `https://www.goodreads.com/search?q=${encodeURIComponent("חוכמת הבייגלה")}`
     );
   });
 });

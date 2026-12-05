@@ -82,6 +82,27 @@ export function buildLibbyDirectUrl(libbyId: string): string {
 }
 
 /**
+ * Build a Goodreads search URL. Uses official English title + author when available
+ * (much better match for translated books & translated Israeli authors), and falls back
+ * to Hebrew search for Israeli-only books (which Goodreads indexes in Hebrew).
+ */
+export function buildGoodreadsUrl(
+  title: string,
+  author?: string | null,
+  englishTitle?: string | null,
+  englishAuthor?: string | null
+): string {
+  const cleanEnTitle = (englishTitle || "").trim();
+  const cleanEnAuthor = (englishAuthor || "").trim();
+  if (cleanEnTitle) {
+    const q = cleanEnAuthor ? `${cleanEnTitle} ${cleanEnAuthor}` : cleanEnTitle;
+    return `https://www.goodreads.com/search?q=${encodeURIComponent(q)}`;
+  }
+  const cleanHeTitle = title.trim();
+  return `https://www.goodreads.com/search?q=${encodeURIComponent(cleanHeTitle)}`;
+}
+
+/**
  * Score how relevant a book result is to the user's Hebrew search query (0..100).
  * Results scoring below 35 should be discarded to avoid unrelated noise.
  */
@@ -305,6 +326,62 @@ export function mapGenreTextToCanonical(raw: string | null | undefined): string 
 }
 
 /**
+ * Fast lightweight Hebrew prefix autocomplete suggestions from Steimatzky's 1KB suggest API
+ */
+export async function fetchSteimatzkySuggestions(
+  query: string,
+  limit = 5
+): Promise<string[]> {
+  try {
+    const url = `https://www.steimatzky.co.il/search/ajax/suggest/?q=${encodeURIComponent(query)}`;
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent": USER_AGENT,
+        "Accept-Language": "he-IL,he;q=0.9",
+        "X-Requested-With": "XMLHttpRequest",
+        Accept: "application/json",
+      },
+      signal: AbortSignal.timeout(2500),
+      next: { revalidate: 600 },
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as Array<{ title?: string; num_results?: string }>;
+    if (!Array.isArray(data)) return [];
+
+    const normQ = normalizeHebrew(query);
+    const seen = new Set<string>();
+    const out: string[] = [];
+
+    // Preserve Steimatzky's popularity order (most-searched books come first),
+    // filtering only obvious format suffixes ("מודפס"/"קינדל") and short fragments
+    for (const item of data) {
+      const raw = (item.title || "").trim();
+      const norm = normalizeHebrew(raw);
+      if (!raw || !norm || norm === normQ || seen.has(norm)) continue;
+      if (
+        raw.includes("מודפס") ||
+        raw.includes("קינדל") ||
+        norm.length <= normQ.length
+      ) {
+        continue;
+      }
+      const qWords = normQ.split(" ").filter((w) => w.length >= 2);
+      const matchesPrefix =
+        norm.startsWith(normQ) ||
+        (qWords.length > 0 && qWords.every((w) => norm.includes(w)));
+      if (!matchesPrefix) continue;
+
+      seen.add(norm);
+      out.push(raw);
+      if (out.length >= limit) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Search Steimatzky Israeli book catalog (titles, authors, crisp Hebrew covers)
  */
 export async function searchSteimatzkyHebrew(
@@ -318,7 +395,7 @@ export async function searchSteimatzkyHebrew(
         "User-Agent": USER_AGENT,
         "Accept-Language": "he-IL,he;q=0.9",
       },
-      signal: AbortSignal.timeout(2800),
+      signal: AbortSignal.timeout(4500),
       next: { revalidate: 600 },
     });
     if (!res.ok) return [];
@@ -343,7 +420,7 @@ export async function searchSimaniaHebrew(
         "User-Agent": USER_AGENT,
         "Accept-Language": "he-IL,he;q=0.9",
       },
-      signal: AbortSignal.timeout(2800),
+      signal: AbortSignal.timeout(4000),
       next: { revalidate: 600 },
     });
     if (!res.ok) return [];
@@ -368,7 +445,7 @@ export async function searchLibbyTelAviv(
         "User-Agent": USER_AGENT,
         Accept: "application/json",
       },
-      signal: AbortSignal.timeout(2800),
+      signal: AbortSignal.timeout(4000),
       next: { revalidate: 600 },
     });
 

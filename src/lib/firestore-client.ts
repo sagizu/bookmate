@@ -42,6 +42,9 @@ export interface BookWriteInput {
   title: string;
   author: string;
   genre?: string | null;
+  pages?: number | null;
+  englishTitle?: string | null;
+  englishAuthor?: string | null;
   coverUrl: string | null;
   rating: number | null;
   status: BookStatus;
@@ -78,10 +81,26 @@ export function normalizeBookPayload(input: BookWriteInput) {
       ? Math.round(input.rating)
       : null;
 
+  const pages =
+    input.pages !== null &&
+    input.pages !== undefined &&
+    Number.isFinite(input.pages) &&
+    Math.round(input.pages) >= 1 &&
+    Math.round(input.pages) <= 10000
+      ? Math.round(input.pages)
+      : null;
+
   return {
     title,
     author: input.author.trim().slice(0, 200),
     genre: input.genre ? input.genre.trim().slice(0, 60) || null : null,
+    pages,
+    englishTitle: input.englishTitle
+      ? input.englishTitle.trim().slice(0, 250) || null
+      : null,
+    englishAuthor: input.englishAuthor
+      ? input.englishAuthor.trim().slice(0, 200) || null
+      : null,
     coverUrl: sanitizeHttpUrl(input.coverUrl),
     rating,
     status,
@@ -184,6 +203,11 @@ export function subscribeUserBooks(
           title: String(data.title || ""),
           author: String(data.author || ""),
           genre: typeof data.genre === "string" ? data.genre : null,
+          pages: typeof data.pages === "number" ? data.pages : null,
+          englishTitle:
+            typeof data.englishTitle === "string" ? data.englishTitle : null,
+          englishAuthor:
+            typeof data.englishAuthor === "string" ? data.englishAuthor : null,
           coverUrl: typeof data.coverUrl === "string" ? data.coverUrl : null,
           rating: typeof data.rating === "number" ? data.rating : null,
           status: (data.status as BookStatus) || "read",

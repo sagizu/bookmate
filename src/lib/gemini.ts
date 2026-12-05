@@ -2,6 +2,7 @@ import { GoogleGenAI, Type } from "@google/genai";
 import {
   buildDefaultEvritAvailability,
   buildEvritSearchUrl,
+  buildGoodreadsUrl,
   mapGenreTextToCanonical,
   normalizeHebrew,
   verifyLibbyBook,
@@ -32,6 +33,8 @@ export interface RecommendRequestInput {
 interface RawCandidate {
   title: string;
   author: string;
+  englishTitle?: string;
+  englishAuthor?: string;
   genre: string;
   shortSynopsis: string;
   reason: string;
@@ -282,7 +285,16 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
             properties: {
               title: { type: Type.STRING, description: "שם הספר המדויק בעברית" },
               author: { type: Type.STRING, description: "שם המחבר בעברית" },
-              genre: { type: Type.STRING, description: "ז'אנר קצר בעברית (1-3 מילים)" },
+              englishTitle: {
+                type: Type.STRING,
+                description:
+                  "השם הרשמי באנגלית (שם המקור או התרגום הרשמי לאנגלית; מחרוזת ריקה אם הספר יצא רק בעברית)",
+              },
+              englishAuthor: {
+                type: Type.STRING,
+                description: "שם המחבר באנגלית (או מחרוזת ריקה)",
+              },
+              genre: { type: Type.STRING, description: "ז'אנר מתוך הרשימה" },
               shortSynopsis: {
                 type: Type.STRING,
                 description: "תקציר קצר ומסקרן בעברית (1-2 משפטים, ללא ספוילרים)",
@@ -351,9 +363,20 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
         searchUrl: buildEvritSearchUrl(c.title, c.author),
       };
 
+    const cleanEnTitle = c.englishTitle?.trim() || null;
+    const cleanEnAuthor = c.englishAuthor?.trim() || null;
+
     return {
       title: c.title.trim(),
       author: c.author.trim(),
+      englishTitle: cleanEnTitle,
+      englishAuthor: cleanEnAuthor,
+      goodreadsUrl: buildGoodreadsUrl(
+        c.title.trim(),
+        c.author.trim(),
+        cleanEnTitle,
+        cleanEnAuthor
+      ),
       genre: mapGenreTextToCanonical(c.genre) || c.genre.trim(),
       shortSynopsis: c.shortSynopsis.trim(),
       reason: c.reason.trim(),
