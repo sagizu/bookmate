@@ -673,3 +673,64 @@ export function buildDefaultEvritAvailability(
     searchUrl: buildEvritSearchUrl(title, author),
   };
 }
+
+/**
+ * Find the best real book cover image for a Hebrew book (Steimatzky Hebrew cover ->
+ * Libby Tel Aviv Hebrew cover -> Open Library cover via official English title).
+ */
+export async function findBestBookCover(
+  title: string,
+  author?: string | null,
+  englishTitle?: string | null,
+  englishAuthor?: string | null
+): Promise<string | null> {
+  try {
+    // 1. Try Hebrew catalogs in parallel (gives real Hebrew-edition covers!)
+    const [steiHits, libbyHits] = await Promise.all([
+      searchSteimatzkyHebrew(title, 4),
+      searchLibbyTelAviv(title, 4),
+    ]);
+
+    const bestStei = steiHits.find(
+      (h) => h.coverUrl && scoreSearchRelevance(title, h.title, h.author) >= 55
+    );
+    if (bestStei?.coverUrl) return bestStei.coverUrl;
+
+    const bestLibby = libbyHits.find(
+      (h) => h.coverUrl && scoreSearchRelevance(title, h.title, h.author) >= 55
+    );
+    if (bestLibby?.coverUrl) return bestLibby.coverUrl;
+
+    // 2. Fallback: Open Library cover using official English title (never unverified literal translations)
+    if (englishTitle?.trim()) {
+      const params = new URLSearchParams({
+        title: englishTitle.trim(),
+        limit: "3",
+        fields: "cover_i,title,author_name",
+      });
+      if (englishAuthor?.trim()) {
+        params.set("author", englishAuthor.trim());
+      }
+      const olRes = await fetch(
+        `https://openlibrary.org/search.json?${params.toString()}`,
+        {
+          headers: { "User-Agent": "BookMateApp/1.0" },
+          signal: AbortSignal.timeout(3500),
+          next: { revalidate: 86400 },
+        }
+      );
+      if (olRes.ok) {
+        const olData = (await olRes.json()) as {
+          docs?: Array<{ cover_i?: number }>;
+        };
+        const coverId = olData.docs?.find((d) => typeof d.cover_i === "number")?.cover_i;
+        if (coverId) {
+          return `https://covers.openlibrary.org/b/id/${coverId}-M.jpg`;
+        }
+      }
+    }
+  } catch {
+    // Graceful fallback to null
+  }
+  return null;
+}

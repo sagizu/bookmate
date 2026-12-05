@@ -3,6 +3,7 @@ import {
   buildDefaultEvritAvailability,
   buildEvritSearchUrl,
   buildGoodreadsUrl,
+  findBestBookCover,
   mapGenreTextToCanonical,
   normalizeHebrew,
   verifyLibbyBook,
@@ -564,7 +565,7 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
   // Taste rank leads ((N - idx) * 5), while Libby availability gives a balanced bonus (+12 / +6)
   // so top e-vrit matches aren't displaced by lower-ranked Libby books!
   const total = enriched.length;
-  const scored = enriched
+  const topScored = enriched
     .map((item, originalIndex) => {
       let score = (total - originalIndex) * 5;
       if (item.libby.found && item.libby.isAvailable) score += 12;
@@ -576,6 +577,20 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
     .sort((a, b) => b.score - a.score)
     .slice(0, 6)
     .map((x) => x.item);
+
+  // Enrich missing covers on the final 6 recommendations in parallel (Steimatzky -> Open Library)
+  const scored = await Promise.all(
+    topScored.map(async (item) => {
+      if (item.coverUrl) return item;
+      const cover = await findBestBookCover(
+        item.title,
+        item.author,
+        item.englishTitle,
+        item.englishAuthor
+      );
+      return cover ? { ...item, coverUrl: cover } : item;
+    })
+  );
 
   return { recommendations: scored, modelUsed };
 }

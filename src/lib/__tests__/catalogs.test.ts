@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildEvritSearchUrl,
   buildGoodreadsUrl,
@@ -6,6 +6,7 @@ import {
   buildLibbySearchUrl,
   cleanHebrewTitle,
   decodeHtmlEntities,
+  findBestBookCover,
   mapGenreTextToCanonical,
   mapOverdriveSubjectsToGenre,
   mergeAndRankSearchResults,
@@ -190,5 +191,74 @@ describe("genre mapping helpers", () => {
     expect(mapGenreTextToCanonical("ספרות עיון ופסיכולוגיה")).toBe("עיון ופסיכולוגיה");
     expect(mapGenreTextToCanonical("לא ידוע")).toBeNull();
     expect(mapGenreTextToCanonical("")).toBeNull();
+  });
+});
+
+describe("findBestBookCover", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("prefers Hebrew Steimatzky cover when title matches", async () => {
+    const steiHtml = `
+      <div class="card">
+        <a product_data='{"sku":"0123456","name":"\\u05e4\\u05e8\\u05d5\\u05d9\\u05e7\\u05d8 \\u05d4\\u05d9\\u05d9\\u05dc \\u05de\\u05e8\\u05d9","image":"https:\\/\\/www.steimatzky.co.il\\/pub\\/media\\/hailmary.jpg"}'></a>
+        <div class="author"><div class="product-parse"><a href="/authors/weir">אנדי ויר</a></div></div>
+      </div>
+    `;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("steimatzky.co.il")) {
+        return new Response(steiHtml, { status: 200 });
+      }
+      if (url.includes("overdrive.com")) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    const cover = await findBestBookCover(
+      "פרויקט הייל מרי",
+      "אנדי ויר",
+      "Project Hail Mary",
+      "Andy Weir"
+    );
+    expect(cover).toBe("https://www.steimatzky.co.il/pub/media/hailmary.jpg");
+  });
+
+  it("falls back to Open Library cover via official English title when Hebrew catalogs have no cover", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("steimatzky.co.il")) {
+        return new Response("<html></html>", { status: 200 });
+      }
+      if (url.includes("overdrive.com")) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      }
+      if (url.includes("openlibrary.org/search.json")) {
+        return new Response(
+          JSON.stringify({ docs: [{ title: "Project Hail Mary", cover_i: 14835852 }] }),
+          { status: 200 }
+        );
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    const cover = await findBestBookCover(
+      "פרויקט הייל מרי",
+      "אנדי ויר",
+      "Project Hail Mary",
+      "Andy Weir"
+    );
+    expect(cover).toBe("https://covers.openlibrary.org/b/id/14835852-M.jpg");
+  });
+
+  it("returns null gracefully when no catalog has a match and no English title is provided", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      return new Response("<html></html>", { status: 200 });
+    });
+
+    const cover = await findBestBookCover("ספר נדיר במיוחד שאין לו כריכה", null, null, null);
+    expect(cover).toBeNull();
   });
 });

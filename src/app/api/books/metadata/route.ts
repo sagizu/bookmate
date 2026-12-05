@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { GoogleGenAI, Type } from "@google/genai";
-import { mapGenreTextToCanonical, normalizeHebrew } from "@/lib/catalogs";
+import {
+  findBestBookCover,
+  mapGenreTextToCanonical,
+  normalizeHebrew,
+} from "@/lib/catalogs";
 import { parseNumberedHebrewTitle } from "@/lib/book-urls";
 import { generateWithFallback } from "@/lib/gemini";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
@@ -13,6 +17,7 @@ export interface BookMetadataResult {
   englishAuthor: string | null;
   seriesName: string | null;
   seriesOrder: number | null;
+  coverUrl: string | null;
 }
 
 const EMPTY_METADATA: BookMetadataResult = {
@@ -22,6 +27,7 @@ const EMPTY_METADATA: BookMetadataResult = {
   englishAuthor: null,
   seriesName: null,
   seriesOrder: null,
+  coverUrl: null,
 };
 
 const metadataCache = new Map<
@@ -185,6 +191,13 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
         ? parsed.englishAuthor.trim().slice(0, 200)
         : null;
 
+    const coverUrl = await findBestBookCover(
+      parsedNum.baseTitle || title,
+      author,
+      englishTitle,
+      englishAuthor
+    );
+
     const data: BookMetadataResult = {
       genre: mapGenreTextToCanonical(parsed.genre),
       pages,
@@ -192,11 +205,16 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
       englishAuthor,
       seriesName,
       seriesOrder,
+      coverUrl,
     };
 
     // NEVER cache all-null responses!
     const hasAnyValue = Boolean(
-      data.genre || data.pages || data.englishTitle || data.seriesName
+      data.genre ||
+        data.pages ||
+        data.englishTitle ||
+        data.seriesName ||
+        data.coverUrl
     );
     if (hasAnyValue) {
       if (metadataCache.size > 500) {

@@ -331,6 +331,7 @@ export function BookFormModal({
         englishAuthor?: string | null;
         seriesName?: string | null;
         seriesOrder?: number | null;
+        coverUrl?: string | null;
       };
       if (metaAbortRef.current !== ctrl) return;
 
@@ -341,6 +342,10 @@ export function BookFormModal({
       }
       if (data.pages) {
         setPages((prev) => (manualTrigger || !prev ? String(data.pages) : prev));
+        filledCount++;
+      }
+      if (data.coverUrl) {
+        setCoverUrl((prev) => (prev ? prev : data.coverUrl!));
         filledCount++;
       }
       if (data.englishTitle) {
