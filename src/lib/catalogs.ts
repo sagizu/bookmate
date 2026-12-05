@@ -27,6 +27,20 @@ interface OverdriveItem {
   };
 }
 
+export function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) =>
+      String.fromCodePoint(parseInt(hex, 16))
+    )
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&");
+}
+
 /**
  * Clean OverDrive Hebrew titles that often append an English translation in parentheses,
  * e.g. "שלוש קומות‏ (The Reasonable Person)" -> "שלוש קומות"
@@ -36,8 +50,9 @@ export function cleanHebrewTitle(rawTitle: string): string {
   const hasHebrew = /[\u0590-\u05FF]/.test(withoutRlm);
   if (!hasHebrew) return withoutRlm;
 
-  // Strip trailing parenthetical if it contains only Latin / ASCII characters
-  const stripped = withoutRlm.replace(/\s*\([A-Za-z0-9\s'".,:;!?&/-]+\)\s*$/, "").trim();
+  const stripped = withoutRlm
+    .replace(/\s*\([A-Za-z0-9\s'".,:;!?&/-]+\)\s*$/, "")
+    .trim();
   return stripped || withoutRlm;
 }
 
@@ -65,6 +80,180 @@ export function buildLibbyDirectUrl(libbyId: string): string {
 }
 
 /**
+ * Score how relevant a book result is to the user's Hebrew search query (0..100).
+ * Results scoring below 35 should be discarded to avoid unrelated noise.
+ */
+export function scoreSearchRelevance(
+  query: string,
+  title: string,
+  author: string
+): number {
+  const normQ = normalizeHebrew(query);
+  const normTitle = normalizeHebrew(title);
+  const normAuthor = normalizeHebrew(author);
+  if (!normQ || !normTitle) return 0;
+
+  if (normTitle === normQ) return 100;
+  if (normTitle.startsWith(normQ)) return 90;
+  if (normTitle.includes(normQ)) return 78;
+  if (normAuthor && normAuthor === normQ) return 75;
+  if (normAuthor && normAuthor.includes(normQ)) return 65;
+
+  const qTokens = normQ.split(" ").filter((t) => t.length >= 2);
+  if (qTokens.length === 0) return 0;
+
+  const combined = `${normTitle} ${normAuthor}`;
+  const titleHits = qTokens.filter((t) => normTitle.includes(t)).length;
+  const combinedHits = qTokens.filter((t) => combined.includes(t)).length;
+
+  if (titleHits === qTokens.length) return 68;
+  if (combinedHits === qTokens.length) return 58;
+
+  const ratio = combinedHits / qTokens.length;
+  if (qTokens.length >= 2 && ratio >= 0.6) return 40;
+  if (qTokens.length === 1 && titleHits === 1) return 50;
+
+  return 0;
+}
+
+/**
+ * Parse Steimatzky catalog search HTML into structured Hebrew book results with covers
+ */
+export function parseSteimatzkyHtml(html: string, limit = 8): SearchBookResult[] {
+  const results: SearchBookResult[] = [];
+  const regex = /product_data='(\{[^']+\})'/g;
+  let match: RegExpExecArray | null;
+
+  while ((match = regex.exec(html)) !== null && results.length < limit) {
+    try {
+      const parsed = JSON.parse(match[1]) as {
+        sku?: string;
+        name?: string;
+        image?: string;
+      };
+      const title = (parsed.name || "").trim();
+      if (!title || !/[\u0590-\u05FF]/.test(title)) continue;
+
+      // Look ahead within the same product card (~2500 chars) for the author link
+      const slice = html.slice(match.index, match.index + 3200);
+      const authorMatch = slice.match(
+        /<div class="author">[\s\S]*?<a[^>]*>([^<]+)<\/a>/
+      );
+      const author = authorMatch
+        ? decodeHtmlEntities(authorMatch[1]).trim()
+        : "";
+
+      const coverUrl =
+        parsed.image && parsed.image.startsWith("http")
+          ? parsed.image
+          : null;
+
+      results.push({
+        id: `steimatzky-${parsed.sku || results.length}`,
+        title,
+        author,
+        coverUrl,
+        source: "steimatzky",
+      });
+    } catch {
+      // Skip malformed card
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Parse Simania search page meta description ("ספר א מאת מחבר א, ספר ב מאת מחבר ב ועוד X ספרים במאגר סימניה")
+ */
+export function parseSimaniaMetaDescription(
+  html: string,
+  limit = 6
+): SearchBookResult[] {
+  const metaMatch = html.match(
+    /<meta\s+name="description"\s+content="([^"]+)"/i
+  );
+  if (!metaMatch) return [];
+
+  const desc = decodeHtmlEntities(metaMatch[1]).trim();
+  if (!desc.includes("מאת")) return [];
+
+  // Strip trailing "ועוד X ספרים במאגר סימניה"
+  const cleaned = desc.replace(/\s*ועוד\s+\d+\s+ספרים\s+במאגר\s+סימניה\s*$/, "");
+  const segments = cleaned.split(/\s*,\s*/);
+
+  const results: SearchBookResult[] = [];
+  for (const seg of segments) {
+    if (results.length >= limit) break;
+    const parts = seg.split(/\s+מאת\s+/);
+    if (parts.length < 2) continue;
+    const title = parts[0].replace(/\s+/g, " ").trim();
+    const author = parts.slice(1).join(" מאת ").replace(/\s+/g, " ").trim();
+    if (!title || !/[\u0590-\u05FF]/.test(title)) continue;
+
+    results.push({
+      id: `simania-${results.length}-${normalizeHebrew(title).slice(0, 20)}`,
+      title,
+      author,
+      coverUrl: null,
+      source: "simania",
+    });
+  }
+
+  return results;
+}
+
+/**
+ * Search Steimatzky Israeli book catalog (titles, authors, crisp Hebrew covers)
+ */
+export async function searchSteimatzkyHebrew(
+  query: string,
+  limit = 8
+): Promise<SearchBookResult[]> {
+  try {
+    const url = `https://www.steimatzky.co.il/catalogsearch/result/?q=${encodeURIComponent(query)}`;
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent": USER_AGENT,
+        "Accept-Language": "he-IL,he;q=0.9",
+      },
+      signal: AbortSignal.timeout(6500),
+      next: { revalidate: 300 },
+    });
+    if (!res.ok) return [];
+    const html = await res.text();
+    return parseSteimatzkyHtml(html, limit);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Search Simania (Israel's largest Hebrew book database)
+ */
+export async function searchSimaniaHebrew(
+  query: string,
+  limit = 6
+): Promise<SearchBookResult[]> {
+  try {
+    const url = `https://simania.co.il/searchBooks.php?query=${encodeURIComponent(query)}`;
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent": USER_AGENT,
+        "Accept-Language": "he-IL,he;q=0.9",
+      },
+      signal: AbortSignal.timeout(6500),
+      next: { revalidate: 300 },
+    });
+    if (!res.ok) return [];
+    const html = await res.text();
+    return parseSimaniaMetaDescription(html, limit);
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Search Tel Aviv (Beit Ariela) Libby / OverDrive public catalog
  */
 export async function searchLibbyTelAviv(
@@ -78,7 +267,7 @@ export async function searchLibbyTelAviv(
         "User-Agent": USER_AGENT,
         Accept: "application/json",
       },
-      signal: AbortSignal.timeout(7000),
+      signal: AbortSignal.timeout(6500),
       next: { revalidate: 300 },
     });
 
@@ -88,7 +277,6 @@ export async function searchLibbyTelAviv(
 
     return items
       .filter((item) => {
-        // Keep Hebrew titles or items tagged with Hebrew language
         const isHeLang = item.languages?.some((l) => l.id === "he");
         const hasHeChars =
           /[\u0590-\u05FF]/.test(item.title || "") ||
@@ -98,7 +286,9 @@ export async function searchLibbyTelAviv(
       .map((item) => ({
         id: `libby-${item.id}`,
         title: cleanHebrewTitle(item.title || ""),
-        author: (item.firstCreatorName || "").replace(/[\u200E\u200F]/g, "").trim(),
+        author: (item.firstCreatorName || "")
+          .replace(/[\u200E\u200F]/g, "")
+          .trim(),
         coverUrl:
           item.covers?.cover300Wide?.href ||
           item.covers?.cover150Wide?.href ||
@@ -120,6 +310,61 @@ export async function searchLibbyTelAviv(
   } catch {
     return [];
   }
+}
+
+/**
+ * Merge, deduplicate, relevance-filter, and rank search results across Hebrew catalogs
+ */
+export function mergeAndRankSearchResults(
+  query: string,
+  candidates: SearchBookResult[],
+  maxResults = 8
+): SearchBookResult[] {
+  const byTitle = new Map<string, { item: SearchBookResult; score: number }>();
+
+  for (const item of candidates) {
+    const key = normalizeHebrew(item.title);
+    if (!key) continue;
+
+    const relevance = scoreSearchRelevance(query, item.title, item.author);
+    if (relevance < 35) continue;
+
+    // Small bonus for Libby availability & cover art
+    const bonus =
+      (item.source === "libby" ? 4 : 0) +
+      (item.coverUrl ? 3 : 0) +
+      (item.author ? 2 : 0);
+    const totalScore = relevance + bonus;
+
+    const existing = byTitle.get(key);
+    if (!existing) {
+      byTitle.set(key, { item: { ...item }, score: totalScore });
+    } else {
+      // Enrich existing entry with missing cover / author / Libby info
+      const merged: SearchBookResult = {
+        ...existing.item,
+        author: existing.item.author || item.author,
+        coverUrl: existing.item.coverUrl || item.coverUrl,
+        libbyId: existing.item.libbyId || item.libbyId,
+        libbyAvailable: existing.item.libbyAvailable ?? item.libbyAvailable,
+        libbyCopies: existing.item.libbyCopies || item.libbyCopies,
+        libbyWaitDays: existing.item.libbyWaitDays ?? item.libbyWaitDays,
+        source:
+          existing.item.source === "libby" || item.source === "libby"
+            ? "libby"
+            : existing.item.source,
+      };
+      byTitle.set(key, {
+        item: merged,
+        score: Math.max(existing.score, totalScore),
+      });
+    }
+  }
+
+  return [...byTitle.values()]
+    .sort((a, b) => b.score - a.score)
+    .slice(0, maxResults)
+    .map((x) => x.item);
 }
 
 /**
@@ -162,9 +407,9 @@ export async function verifyLibbyBook(
 
     const normTargetTitle = normalizeHebrew(title);
     const normTargetAuthor = normalizeHebrew(author);
-    const authorLastWord = normTargetAuthor.split(" ").filter(Boolean).pop() || "";
+    const authorLastWord =
+      normTargetAuthor.split(" ").filter(Boolean).pop() || "";
 
-    // Score each candidate for best Hebrew match (prefer ebook over audiobook when equal)
     let best: { item: OverdriveItem; score: number } | null = null;
 
     for (const item of items) {
@@ -186,10 +431,14 @@ export async function verifyLibbyBook(
       ) {
         score += 65;
       } else {
-        // Word overlap check
-        const targetWords = normTargetTitle.split(" ").filter((w) => w.length > 1);
+        const targetWords = normTargetTitle
+          .split(" ")
+          .filter((w) => w.length > 1);
         const matchedWords = targetWords.filter((w) => normTitle.includes(w));
-        if (targetWords.length > 0 && matchedWords.length / targetWords.length >= 0.7) {
+        if (
+          targetWords.length > 0 &&
+          matchedWords.length / targetWords.length >= 0.7
+        ) {
           score += 45;
         }
       }
@@ -202,10 +451,12 @@ export async function verifyLibbyBook(
           normTargetAuthor.includes(normAuthor)
         ) {
           score += 40;
-        } else if (authorLastWord.length >= 3 && normAuthor.includes(authorLastWord)) {
+        } else if (
+          authorLastWord.length >= 3 &&
+          normAuthor.includes(authorLastWord)
+        ) {
           score += 25;
         } else {
-          // Author completely mismatched -> penalize heavily
           score -= 50;
         }
       }
@@ -242,97 +493,6 @@ export async function verifyLibbyBook(
     };
   } catch {
     return empty;
-  }
-}
-
-/**
- * Search Open Library (free, no key) as secondary fallback for Hebrew books
- */
-export async function searchOpenLibraryHebrew(
-  query: string,
-  limit = 6
-): Promise<SearchBookResult[]> {
-  try {
-    const url = `https://openlibrary.org/search.json?q=${encodeURIComponent(query)}&limit=${limit}&fields=key,title,author_name,cover_i,language`;
-    const res = await fetch(url, {
-      headers: { "User-Agent": "BookMateApp/1.0" },
-      signal: AbortSignal.timeout(6000),
-    });
-    if (!res.ok) return [];
-    const data = (await res.json()) as {
-      docs?: Array<{
-        key: string;
-        title?: string;
-        author_name?: string[];
-        cover_i?: number;
-        language?: string[];
-      }>;
-    };
-
-    return (data.docs || [])
-      .filter((doc) => {
-        const hasHe =
-          /[\u0590-\u05FF]/.test(doc.title || "") ||
-          doc.language?.includes("heb");
-        return hasHe && Boolean(doc.title);
-      })
-      .map((doc) => ({
-        id: `ol-${doc.key}`,
-        title: (doc.title || "").trim(),
-        author: (doc.author_name?.[0] || "").trim(),
-        coverUrl: doc.cover_i
-          ? `https://covers.openlibrary.org/b/id/${doc.cover_i}-M.jpg`
-          : null,
-        source: "open_library" as const,
-      }));
-  } catch {
-    return [];
-  }
-}
-
-/**
- * Search Google Books API when an API key is configured (optional, free tier 1000/day)
- */
-export async function searchGoogleBooksHebrew(
-  query: string,
-  limit = 6
-): Promise<SearchBookResult[]> {
-  const apiKey = process.env.GOOGLE_BOOKS_API_KEY;
-  if (!apiKey) return [];
-  try {
-    const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(query)}&langRestrict=he&maxResults=${limit}&key=${encodeURIComponent(apiKey)}`;
-    const res = await fetch(url, {
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!res.ok) return [];
-    const data = (await res.json()) as {
-      items?: Array<{
-        id: string;
-        volumeInfo?: {
-          title?: string;
-          authors?: string[];
-          imageLinks?: { thumbnail?: string; smallThumbnail?: string };
-        };
-      }>;
-    };
-
-    return (data.items || [])
-      .filter((item) => Boolean(item.volumeInfo?.title))
-      .map((item) => {
-        const rawCover =
-          item.volumeInfo?.imageLinks?.thumbnail ||
-          item.volumeInfo?.imageLinks?.smallThumbnail ||
-          null;
-        return {
-          id: `gb-${item.id}`,
-          title: (item.volumeInfo?.title || "").trim(),
-          author: (item.volumeInfo?.authors?.join(", ") || "").trim(),
-          coverUrl: rawCover ? rawCover.replace(/^http:/, "https:") : null,
-          source: "google_books" as const,
-        };
-      });
-  } catch {
-    return [];
   }
 }
 

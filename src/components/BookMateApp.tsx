@@ -2,7 +2,9 @@
 
 import { useEffect, useState } from "react";
 import {
+  linkWithPopup,
   onAuthStateChanged,
+  signInAnonymously,
   signInWithPopup,
   signInWithRedirect,
   signOut,
@@ -14,15 +16,17 @@ import {
   Loader2,
   Plus,
   Settings,
-  ShieldAlert,
+  Share2,
   Sparkles,
+  UserRound,
 } from "lucide-react";
 import { BookFormModal } from "@/components/BookFormModal";
 import { FamilySettingsModal } from "@/components/FamilySettingsModal";
 import { LibraryTab } from "@/components/LibraryTab";
 import { RecommendationsTab } from "@/components/RecommendationsTab";
-import { auth, googleProvider, OWNER_EMAIL } from "@/lib/firebase";
+import { auth, googleProvider } from "@/lib/firebase";
 import {
+  checkIsHouseholdMember,
   createBook,
   deleteBook,
   dismissRecommendation,
@@ -45,9 +49,9 @@ type ActiveTab = "library" | "recommend";
 export function BookMateApp() {
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
-  const [signingIn, setSigningIn] = useState(false);
+  const [signingIn, setSigningIn] = useState<"google" | "guest" | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [accessDenied, setAccessDenied] = useState(false);
+  const [isHousehold, setIsHousehold] = useState(false);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("library");
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
@@ -67,50 +71,70 @@ export function BookMateApp() {
     setToast(msg);
     setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
-    }, 3000);
+    }, 3200);
   };
 
-  // Listen to Firebase Auth state
+  // Listen to Firebase Auth state (Google + Anonymous Guest)
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
-      setAccessDenied(false);
       setAuthError(null);
 
-      if (nextUser && nextUser.email) {
+      if (nextUser) {
         setViewingUid(nextUser.uid);
+        const guest = nextUser.isAnonymous || !nextUser.email;
+        const householdMember = guest
+          ? false
+          : await checkIsHouseholdMember(
+              nextUser.email,
+              nextUser.emailVerified
+            );
+        setIsHousehold(householdMember);
+
         try {
           await upsertUserProfile({
             uid: nextUser.uid,
-            displayName:
-              nextUser.displayName || nextUser.email.split("@")[0] || "קורא",
-            email: nextUser.email,
-            photoURL: nextUser.photoURL,
+            displayName: guest
+              ? "אורח"
+              : nextUser.displayName ||
+                nextUser.email?.split("@")[0] ||
+                "קורא",
+            email: guest ? null : nextUser.email,
+            photoURL: guest ? null : nextUser.photoURL,
+            isGuest: guest,
+            isHousehold: householdMember,
           });
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          if (msg.includes("permission-denied") || msg.includes("PERMISSION_DENIED")) {
-            setAccessDenied(true);
-          }
+          console.error("Profile sync warning:", err);
         }
+      } else {
+        setIsHousehold(false);
+        setProfiles([]);
+        setMyBooks([]);
+        setViewedBooks([]);
       }
       setAuthLoading(false);
     });
     return () => unsub();
   }, []);
 
-  // Subscribe to household profiles, my books, and dismissed recs
+  // Subscribe to household profiles ONLY for verified household members
   useEffect(() => {
-    if (!user || accessDenied) return;
+    if (!user || !isHousehold) {
+      setProfiles([]);
+      return;
+    }
 
     const unsubProfiles = subscribeHouseholdProfiles(
       (list) => setProfiles(list),
-      (err) => {
-        if (err.message.includes("permission-denied")) {
-          setAccessDenied(true);
-        }
-      }
+      (err) => console.error("Household profiles error:", err)
     );
+    return () => unsubProfiles();
+  }, [user, isHousehold]);
+
+  // Subscribe to my books & dismissed recommendations (works for ALL signed-in users & guests!)
+  useEffect(() => {
+    if (!user) return;
 
     const unsubMyBooks = subscribeUserBooks(
       user.uid,
@@ -122,9 +146,7 @@ export function BookMateApp() {
         }
       },
       (err) => {
-        if (err.message.includes("permission-denied")) {
-          setAccessDenied(true);
-        }
+        console.error("Books subscription error:", err);
         setBooksLoading(false);
       }
     );
@@ -135,15 +157,14 @@ export function BookMateApp() {
     );
 
     return () => {
-      unsubProfiles();
       unsubMyBooks();
       unsubDismissed();
     };
-  }, [user, accessDenied, viewingUid]);
+  }, [user, viewingUid]);
 
-  // Subscribe to partner's books when peeking
+  // Subscribe to partner's books when peeking (household only)
   useEffect(() => {
-    if (!user || accessDenied || !viewingUid) return;
+    if (!user || !viewingUid) return;
     if (viewingUid === user.uid) {
       setViewedBooks(myBooks);
       setBooksLoading(false);
@@ -160,10 +181,10 @@ export function BookMateApp() {
       () => setBooksLoading(false)
     );
     return () => unsub();
-  }, [user, accessDenied, viewingUid, myBooks]);
+  }, [user, viewingUid, myBooks]);
 
   const handleGoogleSignIn = async () => {
-    setSigningIn(true);
+    setSigningIn("google");
     setAuthError(null);
     try {
       await signInWithPopup(auth, googleProvider);
@@ -180,10 +201,73 @@ export function BookMateApp() {
           setAuthError("לא ניתן לפתוח חלון התחברות. נסה שוב.");
         }
       } else if (code !== "auth/popup-closed-by-user") {
-        setAuthError("שגיאה בהתחברות עם Google. ודאו ש-Google Sign-In מופעל.");
+        setAuthError(
+          `שגיאה בהתחברות עם Google (${code || "unknown"}). אפשר גם להמשיך כאורח.`
+        );
       }
     } finally {
-      setSigningIn(false);
+      setSigningIn(null);
+    }
+  };
+
+  const handleGuestSignIn = async () => {
+    setSigningIn("guest");
+    setAuthError(null);
+    try {
+      await signInAnonymously(auth);
+      showToast("נכנסת במצב אורח — אפשר להתחיל להוסיף ספרים!");
+    } catch (err) {
+      console.error("Guest sign-in error:", err);
+      setAuthError("לא הצלחנו לפתוח מצב אורח כרגע. נסה שוב.");
+    } finally {
+      setSigningIn(null);
+    }
+  };
+
+  const handleUpgradeGuestToGoogle = async () => {
+    if (!user) return;
+    setSettingsOpen(false);
+    try {
+      await linkWithPopup(user, googleProvider);
+      showToast("החשבון חובר ל-Google! כל הספרים שלך נשמרו.");
+    } catch (err) {
+      const code = (err as { code?: string })?.code || "";
+      if (code === "auth/credential-already-in-use") {
+        // Account already exists -> switch to it cleanly
+        await signInWithPopup(auth, googleProvider);
+        showToast("התחברת לחשבון ה-Google הקיים שלך.");
+      } else if (code !== "auth/popup-closed-by-user") {
+        showToast("לא ניתן היה לחבר כרגע. נסה שוב.");
+      }
+    }
+  };
+
+  const handleShareApp = async () => {
+    const shareUrl =
+      typeof window !== "undefined"
+        ? window.location.origin
+        : "https://bookmate-il.vercel.app";
+    const shareData = {
+      title: "BookMate — ספריית ספרים והמלצות AI",
+      text: "אפליקציה חינמית ונוחה לניהול הספרים שקראתם עם המלצות AI מותאמות לספרים בעברית (עברית וליבי) 📚✨",
+      url: shareUrl,
+    };
+
+    try {
+      if (typeof navigator !== "undefined" && navigator.share) {
+        await navigator.share(shareData);
+        return;
+      }
+    } catch (err) {
+      // Ignore user cancel
+      if ((err as Error)?.name === "AbortError") return;
+    }
+
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      showToast("הקישור הועתק! אפשר לשלוח לחברים 📲");
+    } catch {
+      window.prompt("העתיקו את הקישור לשיתוף:", shareUrl);
     }
   };
 
@@ -264,11 +348,11 @@ export function BookMateApp() {
     );
   }
 
-  // Sign-In Screen
+  // Sign-In / Guest Entry Screen
   if (!user) {
     return (
       <main className="min-h-dvh flex items-center justify-center px-5 py-10">
-        <div className="w-full max-w-sm bg-white rounded-3xl p-7 border border-[#EAE1D4] shadow-sm text-center space-y-6">
+        <div className="w-full max-w-sm bg-white rounded-3xl p-7 border border-[#EAE1D4] shadow-sm text-center space-y-5">
           <div className="space-y-3">
             <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-[#C75B42] to-[#9E3E28] mx-auto flex items-center justify-center text-white shadow-md">
               <BookOpen className="w-8 h-8" />
@@ -282,36 +366,52 @@ export function BookMateApp() {
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={handleGoogleSignIn}
-            disabled={signingIn}
-            className="w-full h-12 rounded-2xl bg-[#231F1D] hover:bg-[#3A3431] text-white font-semibold text-sm flex items-center justify-center gap-2.5 shadow-sm transition-all active:scale-[0.99] disabled:opacity-60"
-          >
-            {signingIn ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <svg className="w-4 h-4" viewBox="0 0 24 24">
-                <path
-                  fill="#EA4335"
-                  d="M12 5.04c1.9 0 3.63.65 4.98 1.93l3.73-3.73C18.45 1.15 15.48 0 12 0 7.31 0 3.25 2.69 1.28 6.61l4.35 3.38C6.65 7.01 9.11 5.04 12 5.04z"
-                />
-                <path
-                  fill="#4285F4"
-                  d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58l3.76 2.91c2.2-2.03 3.66-5.02 3.66-8.73z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M5.63 14.01a7.07 7.07 0 0 1 0-4.02L1.28 6.61a12 12 0 0 0 0 10.78l4.35-3.38z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.76-2.91c-1.08.72-2.45 1.16-4.17 1.16-2.89 0-5.35-1.97-6.37-4.63l-4.35 3.38C3.25 21.31 7.31 24 12 24z"
-                />
-              </svg>
-            )}
-            התחברות עם Google
-          </button>
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={handleGoogleSignIn}
+              disabled={signingIn !== null}
+              className="w-full h-12 rounded-2xl bg-[#231F1D] hover:bg-[#3A3431] text-white font-semibold text-sm flex items-center justify-center gap-2.5 shadow-sm transition-all active:scale-[0.99] disabled:opacity-60"
+            >
+              {signingIn === "google" ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <svg className="w-4 h-4" viewBox="0 0 24 24">
+                  <path
+                    fill="#EA4335"
+                    d="M12 5.04c1.9 0 3.63.65 4.98 1.93l3.73-3.73C18.45 1.15 15.48 0 12 0 7.31 0 3.25 2.69 1.28 6.61l4.35 3.38C6.65 7.01 9.11 5.04 12 5.04z"
+                  />
+                  <path
+                    fill="#4285F4"
+                    d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58l3.76 2.91c2.2-2.03 3.66-5.02 3.66-8.73z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.63 14.01a7.07 7.07 0 0 1 0-4.02L1.28 6.61a12 12 0 0 0 0 10.78l4.35-3.38z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.76-2.91c-1.08.72-2.45 1.16-4.17 1.16-2.89 0-5.35-1.97-6.37-4.63l-4.35 3.38C3.25 21.31 7.31 24 12 24z"
+                  />
+                </svg>
+              )}
+              התחברות עם Google
+            </button>
+
+            <button
+              type="button"
+              onClick={handleGuestSignIn}
+              disabled={signingIn !== null}
+              className="w-full h-12 rounded-2xl bg-[#FAF7F2] hover:bg-[#F1E9DD] text-[#231F1D] border border-[#DED3C3] font-semibold text-sm flex items-center justify-center gap-2 transition-all active:scale-[0.99] disabled:opacity-60"
+            >
+              {signingIn === "guest" ? (
+                <Loader2 className="w-4 h-4 animate-spin text-[#B85038]" />
+              ) : (
+                <UserRound className="w-4 h-4 text-[#B85038]" />
+              )}
+              המשך כאורח (ללא התחברות)
+            </button>
+          </div>
 
           {authError && (
             <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl p-3">
@@ -319,50 +419,16 @@ export function BookMateApp() {
             </p>
           )}
 
-          <p className="text-[11px] text-[#9B8F82]">
-            גישה פרטית לבני המשפחה המורשים בלבד
+          <p className="text-[11px] text-[#9B8F82] leading-relaxed">
+            התחברות עם Google מסנכרנת את הספרייה בין מכשירים. במצב אורח ניתן
+            להתחיל מיד ולחבר לחשבון Google בהמשך.
           </p>
         </div>
       </main>
     );
   }
 
-  // Access Denied (user not in household allowlist yet)
-  if (accessDenied) {
-    return (
-      <main className="min-h-dvh flex items-center justify-center px-5 py-10">
-        <div className="w-full max-w-sm bg-white rounded-3xl p-7 border border-[#EAE1D4] text-center space-y-4">
-          <div className="w-14 h-14 rounded-2xl bg-amber-50 text-amber-700 mx-auto flex items-center justify-center">
-            <ShieldAlert className="w-7 h-7" />
-          </div>
-          <h2 className="font-serif-he text-xl font-bold text-[#231F1D]">
-            החשבון ממתין לאישור משפחתי
-          </h2>
-          <p className="text-xs text-[#6C6259] leading-relaxed">
-            התחברת עם <strong dir="ltr">{user.email}</strong>. כדי להיכנס ל-BookMate,
-            בקשי מבעל החשבון ({OWNER_EMAIL}) להוסיף את המייל שלך דרך כפתור ההגדרות
-            באפליקציה.
-          </p>
-          <div className="flex gap-2 justify-center pt-1">
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="px-4 py-2.5 rounded-xl bg-[#B85038] text-white text-xs font-semibold"
-            >
-              בדוק שוב
-            </button>
-            <button
-              type="button"
-              onClick={handleSignOut}
-              className="px-4 py-2.5 rounded-xl bg-[#FAF7F2] border border-[#EAE1D4] text-xs font-semibold text-[#524942]"
-            >
-              החלף חשבון
-            </button>
-          </div>
-        </div>
-      </main>
-    );
-  }
+  const isGuest = user.isAnonymous || !user.email;
 
   return (
     <div className="min-h-dvh flex flex-col max-w-2xl mx-auto">
@@ -378,19 +444,34 @@ export function BookMateApp() {
                 BookMate
               </h1>
               <p className="text-[11px] text-[#6C6259] mt-0.5">
-                שלום, {(user.displayName || user.email || "").split(" ")[0]}
+                {isGuest
+                  ? "מצב אורח"
+                  : `שלום, ${(user.displayName || user.email || "").split(" ")[0]}`}
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            aria-label="הגדרות וחשבון"
-            className="w-10 h-10 rounded-xl bg-white border border-[#EAE1D4] hover:bg-[#F4EFE7] flex items-center justify-center text-[#524942] transition-colors"
-          >
-            <Settings className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleShareApp}
+              aria-label="שתף את האפליקציה"
+              title="שתף לחברים"
+              className="h-10 px-3 rounded-xl bg-white border border-[#EAE1D4] hover:bg-[#F4EFE7] flex items-center gap-1.5 text-xs font-semibold text-[#524942] transition-colors"
+            >
+              <Share2 className="w-4 h-4 text-[#B85038]" />
+              <span className="hidden xs:inline">שתף</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              aria-label="הגדרות וחשבון"
+              className="w-10 h-10 rounded-xl bg-white border border-[#EAE1D4] hover:bg-[#F4EFE7] flex items-center justify-center text-[#524942] transition-colors"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       </header>
 
@@ -485,10 +566,13 @@ export function BookMateApp() {
 
       <FamilySettingsModal
         open={settingsOpen}
-        userEmail={user.email || ""}
-        userName={user.displayName || user.email || ""}
+        userEmail={user.email}
+        userName={user.displayName || user.email || "אורח"}
+        isGuest={isGuest}
         onClose={() => setSettingsOpen(false)}
         onSignOut={handleSignOut}
+        onUpgradeToGoogle={handleUpgradeGuestToGoogle}
+        onShareApp={handleShareApp}
       />
 
       {/* Toast Notification */}

@@ -1,15 +1,31 @@
 rules_version = '2';
 
 // ===============================================================
-// Assumed Data Model (BookMate Family Library)
+// Assumed Data Model (BookMate Personal & Private Family Library)
 // ===============================================================
 //
 // Database: Cloud Firestore Standard edition `(default)`
-// Auth: Firebase Auth with Google Sign-In (verified email required)
-// Access Model: Private household app.
-//   - Bootstrapped Owner: 'sagizu@gmail.com'
-//   - Household Members: Owner OR verified email present as lowercase
-//     document ID in `/allowedEmails/{emailId}`
+// Auth: Firebase Auth supporting BOTH:
+//   - Verified Google Sign-In users (email + email_verified == true)
+//   - Firebase Anonymous Guest users (or any other signed-in user)
+//
+// Access Model:
+//   1. Self-Isolated Personal Libraries (Open to any signed-in user):
+//      - Any authenticated user (Google Sign-In or Anonymous Guest) can
+//        read/write ONLY their own `/users/{uid}` profile, their own
+//        `/users/{uid}/books/{bookId}` library, and their own
+//        `/users/{uid}/dismissedRecommendations/{recId}` documents.
+//      - Friends and guests can NEVER list `/users`, peek at family libraries,
+//        or read/list `/allowedEmails` belonging to others.
+//   2. Private Household/Family Peeking (Strictly Allowlisted):
+//      - Bootstrapped Owner: 'sagizu@gmail.com'
+//      - Household Members: Owner OR verified Google email present as
+//        lowercase document ID in `/allowedEmails/{emailId}`
+//      - Household members can list/get ONLY user profiles where
+//        `isHousehold == true` (client queries `where("isHousehold", "==", true)`)
+//        and read books of users whose `/users/{uid}` doc has `isHousehold == true`.
+//      - Even household members CANNOT read non-household friends' or guests'
+//        profiles or libraries.
 //
 // ---------------------------------------------------------------
 // Collection: /allowedEmails/{emailId}
@@ -22,12 +38,16 @@ rules_version = '2';
 // ---------------------------------------------------------------
 // Collection: /users/{uid}
 // Document ID: Firebase Auth UID
-// Note: Contains household member email; access is strictly limited to
-//       verified household members (never public or general authenticated users).
+// Note: Contains email for verified Google users. Non-household users can
+//       only read their own document (`isSelf(uid)`). Household members can
+//       only read/list other verified household profiles (`isHousehold == true`).
 // Fields:
 //   - displayName: string (required, 1..100 chars) - display name
-//   - email: string (required, must equal request.auth.token.email, 3..254 chars)
+//   - email: string | null (required & == auth.token.email for verified Google users;
+//                           absent, null, or '' for guests)
 //   - photoURL: string | null (optional/nullable, <= 1500 chars, http(s) URL or empty)
+//   - isGuest: bool (required, must equal !isVerifiedGoogleUser())
+//   - isHousehold: bool (required, must equal isHouseholdMember())
 //   - updatedAt: timestamp (required) - last profile sync timestamp
 //
 // ---------------------------------------------------------------
@@ -63,34 +83,42 @@ service cloud.firestore {
     // Helper Functions: Authentication & Authorization
     // ===============================================================
 
-    // Check if the caller is signed in via Firebase Auth
+    // Check if the caller is signed in via Firebase Auth (Google or Anonymous Guest)
     function isAuthenticated() {
       return request.auth != null;
     }
 
-    // Check if the caller is signed in with a verified email address
-    function isVerifiedAuth() {
+    // Check if the caller is acting on their own UID
+    function isSelf(uid) {
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+
+    // Check if the caller is signed in with a verified email address (e.g., Google Sign-In)
+    function isVerifiedGoogleUser() {
       return isAuthenticated() &&
+             ('email' in request.auth.token) &&
              request.auth.token.email is string &&
+             ('email_verified' in request.auth.token) &&
              request.auth.token.email_verified == true;
     }
 
     // Check if the caller is the bootstrapped household owner/admin
     function isOwner() {
-      return isVerifiedAuth() &&
+      return isVerifiedGoogleUser() &&
              request.auth.token.email.lower() == 'sagizu@gmail.com';
     }
 
-    // Check if the caller is an authorized household member
+    // Check if the caller is an authorized household member (owner or allowlisted verified email)
     function isHouseholdMember() {
       return isOwner() ||
-             (isVerifiedAuth() &&
+             (isVerifiedGoogleUser() &&
               exists(/databases/$(database)/documents/allowedEmails/$(request.auth.token.email.lower())));
     }
 
-    // Check if the caller is an authorized household member acting on their own UID
-    function isSelf(uid) {
-      return isHouseholdMember() && request.auth.uid == uid;
+    // Check if a target user document exists and belongs to a verified household member
+    function isHouseholdUserDoc(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid)) &&
+             get(/databases/$(database)/documents/users/$(uid)).data.get('isHousehold', false) == true;
     }
 
     // ===============================================================
@@ -146,6 +174,17 @@ service cloud.firestore {
              (data[field] is string && data[field].size() <= maxLen);
     }
 
+    // Validate user email field according to verified Google vs. Guest identity
+    function isValidUserEmailField(data) {
+      return (isVerifiedGoogleUser() &&
+              ('email' in data) &&
+              data.email is string &&
+              data.email == request.auth.token.email &&
+              isValidEmail(data.email)) ||
+             (!isVerifiedGoogleUser() &&
+              (!('email' in data) || data.email == null || data.email == ''));
+    }
+
     // ===============================================================
     // Domain Validators (Used in BOTH create and update rules)
     // ===============================================================
@@ -162,12 +201,16 @@ service cloud.firestore {
     }
 
     function isValidUser(data) {
-      return hasOnlyAllowedFields(['displayName', 'email', 'photoURL', 'updatedAt']) &&
-             hasRequiredFields(['displayName', 'email', 'updatedAt']) &&
+      return hasOnlyAllowedFields([
+               'displayName', 'email', 'photoURL', 'isGuest', 'isHousehold', 'updatedAt'
+             ]) &&
+             hasRequiredFields(['displayName', 'isGuest', 'isHousehold', 'updatedAt']) &&
              isStringInRange(data.displayName, 1, 100) &&
-             data.email is string &&
-             data.email == request.auth.token.email &&
-             isValidEmail(data.email) &&
+             data.isGuest is bool &&
+             data.isGuest == !isVerifiedGoogleUser() &&
+             data.isHousehold is bool &&
+             data.isHousehold == isHouseholdMember() &&
+             isValidUserEmailField(data) &&
              isValidOptionalNullableUrl(data, 'photoURL', 1500) &&
              data.updatedAt is timestamp;
     }
@@ -209,9 +252,14 @@ service cloud.firestore {
     // Collection Rules
     // ===============================================================
 
-    // Household email allowlist (managed exclusively by the bootstrapped owner)
+    // Household email allowlist:
+    // - Owner can list, get, create, update, and delete entries.
+    // - Verified Google users can ONLY get their own exact lowercase email doc
+    //   to check household membership without enumerating other emails.
     match /allowedEmails/{emailId} {
-      allow read: if isHouseholdMember();
+      allow get: if isOwner() ||
+                    (isVerifiedGoogleUser() && request.auth.token.email.lower() == emailId);
+      allow list: if isOwner();
       allow create: if isOwner() &&
                        isValidAllowedEmail(request.resource.data, emailId);
       allow update: if isOwner() &&
@@ -222,18 +270,30 @@ service cloud.firestore {
       allow delete: if isOwner();
     }
 
-    // Household user profiles (readable by household members, writable only by self)
+    // User profiles:
+    // - Every signed-in user (Google or Anonymous Guest) can read & write their own profile.
+    // - Household members can get/list ONLY profiles where `isHousehold == true`
+    //   (client queries `where("isHousehold", "==", true)`).
+    // - Friends and guests can NEVER list users or read household profiles.
     match /users/{uid} {
-      allow read: if isHouseholdMember();
+      allow get: if isSelf(uid) ||
+                    (isHouseholdMember() &&
+                     resource != null &&
+                     resource.data.get('isHousehold', false) == true);
+      allow list: if isHouseholdMember() &&
+                     resource.data.isHousehold == true;
       allow create: if isSelf(uid) &&
                        isValidUser(request.resource.data);
       allow update: if isSelf(uid) &&
                        isValidUser(request.resource.data);
       allow delete: if false;
 
-      // Personal book library (readable by household members, writable only by owner of library)
+      // Personal book library:
+      // - Owner of library (`isSelf(uid)`) has full CRUD with strict schema validation.
+      // - Household members can read books ONLY for users whose profile has `isHousehold == true`.
       match /books/{bookId} {
-        allow read: if isHouseholdMember();
+        allow read: if isSelf(uid) ||
+                       (isHouseholdMember() && isHouseholdUserDoc(uid));
         allow create: if isSelf(uid) &&
                          isValidBook(request.resource.data);
         allow update: if isSelf(uid) &&
@@ -243,7 +303,7 @@ service cloud.firestore {
         allow delete: if isSelf(uid);
       }
 
-      // Per-user dismissed AI recommendations (private to the user; immutable once created)
+      // Per-user dismissed AI recommendations (strictly private to self; immutable once created)
       match /dismissedRecommendations/{recId} {
         allow read: if isSelf(uid);
         allow create: if isSelf(uid) &&

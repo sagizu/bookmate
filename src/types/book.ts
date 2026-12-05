@@ -20,8 +20,10 @@ export interface Book {
 export interface UserProfile {
   uid: string;
   displayName: string;
-  email: string;
+  email: string | null;
   photoURL: string | null;
+  isGuest?: boolean;
+  isHousehold?: boolean;
 }
 
 export interface AllowedEmailEntry {
@@ -43,7 +45,7 @@ export interface SearchBookResult {
   title: string;
   author: string;
   coverUrl: string | null;
-  source: "libby" | "google_books" | "open_library";
+  source: "libby" | "steimatzky" | "simania" | "google_books";
   libbyId?: string | null;
   libbyAvailable?: boolean;
   libbyCopies?: string;

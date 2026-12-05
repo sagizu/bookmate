@@ -1,11 +1,13 @@
 export interface VerifiedFirebaseUser {
   uid: string;
-  email: string;
+  email: string | null;
   emailVerified: boolean;
+  isGuest: boolean;
 }
 
 /**
- * Verifies a Firebase ID token using the Firebase Auth REST API (no Admin private key needed).
+ * Verifies a Firebase ID token (both Google users and Anonymous Guests)
+ * using the Firebase Auth REST API.
  */
 export async function verifyFirebaseIdToken(
   authHeader: string | null
@@ -40,12 +42,17 @@ export async function verifyFirebaseIdToken(
     };
 
     const user = data.users?.[0];
-    if (!user?.localId || !user?.email) return null;
+    if (!user?.localId) return null;
+
+    const email = user.email ? user.email.toLowerCase() : null;
+    const emailVerified = Boolean(user.emailVerified);
+    const isGuest = !email;
 
     return {
       uid: user.localId,
-      email: user.email.toLowerCase(),
-      emailVerified: Boolean(user.emailVerified),
+      email,
+      emailVerified,
+      isGuest,
     };
   } catch {
     return null;

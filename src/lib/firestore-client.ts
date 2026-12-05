@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   onSnapshot,
   orderBy,
@@ -11,9 +12,10 @@ import {
   setDoc,
   Timestamp,
   updateDoc,
+  where,
   type Unsubscribe,
 } from "firebase/firestore";
-import { db } from "@/lib/firebase";
+import { db, OWNER_EMAIL } from "@/lib/firebase";
 import type {
   AllowedEmailEntry,
   Book,
@@ -29,19 +31,107 @@ function toDate(val: unknown): Date {
   return new Date();
 }
 
+export function sanitizeHttpUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const trimmed = url.trim().slice(0, 1500);
+  if (/^https?:\/\/.+/i.test(trimmed)) return trimmed;
+  return null;
+}
+
+export interface BookWriteInput {
+  title: string;
+  author: string;
+  coverUrl: string | null;
+  rating: number | null;
+  status: BookStatus;
+  notes: string;
+  source: BookSource | null;
+  libbyId: string | null;
+  finishedAt: string | null;
+}
+
+const VALID_STATUSES: BookStatus[] = ["read", "reading", "want_to_read"];
+const VALID_SOURCES: BookSource[] = ["evrit", "libby", "print", "other"];
+
+/**
+ * Pure payload normalizer that strictly matches firestore.rules validation constraints.
+ */
+export function normalizeBookPayload(input: BookWriteInput) {
+  const title = input.title.trim().slice(0, 250);
+  if (!title) {
+    throw new Error("יש להזין שם ספר");
+  }
+
+  const status: BookStatus = VALID_STATUSES.includes(input.status)
+    ? input.status
+    : "read";
+
+  const source: BookSource | null =
+    input.source && VALID_SOURCES.includes(input.source) ? input.source : null;
+
+  const rating =
+    input.rating !== null &&
+    Number.isFinite(input.rating) &&
+    Math.round(input.rating) >= 1 &&
+    Math.round(input.rating) <= 10
+      ? Math.round(input.rating)
+      : null;
+
+  return {
+    title,
+    author: input.author.trim().slice(0, 200),
+    coverUrl: sanitizeHttpUrl(input.coverUrl),
+    rating,
+    status,
+    notes: input.notes.trim().slice(0, 2000),
+    source,
+    libbyId: input.libbyId ? input.libbyId.trim().slice(0, 100) || null : null,
+    finishedAt: input.finishedAt
+      ? input.finishedAt.trim().slice(0, 30) || null
+      : null,
+  };
+}
+
+export async function checkIsHouseholdMember(
+  email: string | null | undefined,
+  emailVerified: boolean
+): Promise<boolean> {
+  if (!email || !emailVerified) return false;
+  const lower = email.trim().toLowerCase();
+  if (OWNER_EMAIL && lower === OWNER_EMAIL) return true;
+  try {
+    const snap = await getDoc(doc(db, "allowedEmails", lower));
+    return snap.exists();
+  } catch {
+    return false;
+  }
+}
+
 export async function upsertUserProfile(profile: {
   uid: string;
   displayName: string;
-  email: string;
+  email: string | null;
   photoURL: string | null;
+  isGuest: boolean;
+  isHousehold: boolean;
 }): Promise<void> {
   const ref = doc(db, "users", profile.uid);
+  const safeName =
+    (
+      profile.displayName ||
+      (profile.email ? profile.email.split("@")[0] : "אורח")
+    )
+      .trim()
+      .slice(0, 100) || "אורח";
+
   await setDoc(
     ref,
     {
-      displayName: (profile.displayName || profile.email.split("@")[0]).slice(0, 100),
-      email: profile.email,
-      photoURL: profile.photoURL ? profile.photoURL.slice(0, 1500) : null,
+      displayName: safeName,
+      email: profile.isGuest ? null : profile.email,
+      photoURL: sanitizeHttpUrl(profile.photoURL),
+      isGuest: profile.isGuest,
+      isHousehold: profile.isGuest ? false : profile.isHousehold,
       updatedAt: serverTimestamp(),
     },
     { merge: true }
@@ -52,17 +142,19 @@ export function subscribeHouseholdProfiles(
   onData: (profiles: UserProfile[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  const col = collection(db, "users");
+  const q = query(collection(db, "users"), where("isHousehold", "==", true));
   return onSnapshot(
-    col,
+    q,
     (snap) => {
       const list: UserProfile[] = snap.docs.map((d) => {
         const data = d.data();
         return {
           uid: d.id,
           displayName: String(data.displayName || data.email || "משתמש"),
-          email: String(data.email || ""),
+          email: typeof data.email === "string" ? data.email : null,
           photoURL: typeof data.photoURL === "string" ? data.photoURL : null,
+          isGuest: Boolean(data.isGuest),
+          isHousehold: Boolean(data.isHousehold),
         };
       });
       onData(list);
@@ -106,36 +198,14 @@ export function subscribeUserBooks(
   );
 }
 
-export interface BookWriteInput {
-  title: string;
-  author: string;
-  coverUrl: string | null;
-  rating: number | null;
-  status: BookStatus;
-  notes: string;
-  source: BookSource | null;
-  libbyId: string | null;
-  finishedAt: string | null;
-}
-
 export async function createBook(
   uid: string,
   input: BookWriteInput
 ): Promise<string> {
+  const payload = normalizeBookPayload(input);
   const now = serverTimestamp();
   const ref = await addDoc(collection(db, "users", uid, "books"), {
-    title: input.title.trim().slice(0, 250),
-    author: input.author.trim().slice(0, 200),
-    coverUrl: input.coverUrl ? input.coverUrl.trim().slice(0, 1500) : null,
-    rating:
-      input.rating !== null && input.rating >= 1 && input.rating <= 10
-        ? Math.round(input.rating)
-        : null,
-    status: input.status,
-    notes: input.notes.trim().slice(0, 2000),
-    source: input.source,
-    libbyId: input.libbyId ? input.libbyId.slice(0, 100) : null,
-    finishedAt: input.finishedAt ? input.finishedAt.slice(0, 30) : null,
+    ...payload,
     createdAt: now,
     updatedAt: now,
   });
@@ -147,20 +217,10 @@ export async function updateBook(
   bookId: string,
   input: BookWriteInput
 ): Promise<void> {
+  const payload = normalizeBookPayload(input);
   const ref = doc(db, "users", uid, "books", bookId);
   await updateDoc(ref, {
-    title: input.title.trim().slice(0, 250),
-    author: input.author.trim().slice(0, 200),
-    coverUrl: input.coverUrl ? input.coverUrl.trim().slice(0, 1500) : null,
-    rating:
-      input.rating !== null && input.rating >= 1 && input.rating <= 10
-        ? Math.round(input.rating)
-        : null,
-    status: input.status,
-    notes: input.notes.trim().slice(0, 2000),
-    source: input.source,
-    libbyId: input.libbyId ? input.libbyId.slice(0, 100) : null,
-    finishedAt: input.finishedAt ? input.finishedAt.slice(0, 30) : null,
+    ...payload,
     updatedAt: serverTimestamp(),
   });
 }

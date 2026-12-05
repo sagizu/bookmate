@@ -10,6 +10,8 @@ import {
   X,
   Loader2,
   ShieldCheck,
+  Share2,
+  LogIn,
 } from "lucide-react";
 import {
   addAllowedEmail,
@@ -21,20 +23,27 @@ import type { AllowedEmailEntry } from "@/types/book";
 
 interface FamilySettingsModalProps {
   open: boolean;
-  userEmail: string;
+  userEmail: string | null;
   userName: string;
+  isGuest: boolean;
   onClose: () => void;
   onSignOut: () => Promise<void>;
+  onUpgradeToGoogle: () => Promise<void>;
+  onShareApp: () => Promise<void>;
 }
 
 export function FamilySettingsModal({
   open,
   userEmail,
   userName,
+  isGuest,
   onClose,
   onSignOut,
+  onUpgradeToGoogle,
+  onShareApp,
 }: FamilySettingsModalProps) {
-  const isOwner = userEmail.toLowerCase() === OWNER_EMAIL;
+  const isOwner =
+    !isGuest && Boolean(userEmail) && userEmail!.toLowerCase() === OWNER_EMAIL;
   const [allowed, setAllowed] = useState<AllowedEmailEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [newEmail, setNewEmail] = useState("");
@@ -77,7 +86,7 @@ export function FamilySettingsModal({
   };
 
   const handleRemove = async (email: string) => {
-    if (!window.confirm(`להסיר את הגישה של ${email}?`)) return;
+    if (!window.confirm(`להסיר את שיתוף הספרייה עם ${email}?`)) return;
     try {
       await removeAllowedEmail(email);
       setAllowed((prev) => prev.filter((item) => item.email !== email));
@@ -105,35 +114,72 @@ export function FamilySettingsModal({
 
         <div className="p-5 overflow-y-auto space-y-5 safe-bottom">
           {/* Account Info */}
+          <div className="bg-white rounded-2xl p-4 border border-[#EAE1D4] space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="font-semibold text-sm text-[#231F1D] truncate">
+                  {isGuest ? "מצב אורח" : userName}
+                </p>
+                <p className="text-xs text-[#6C6259] truncate">
+                  {isGuest
+                    ? "הספרים נשמרים במכשיר זה בלבד"
+                    : userEmail || ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="px-3 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                {isGuest ? "יציאה" : "התנתק"}
+              </button>
+            </div>
+
+            {isGuest && (
+              <button
+                type="button"
+                onClick={onUpgradeToGoogle}
+                className="w-full h-10 rounded-xl bg-[#231F1D] hover:bg-[#3A3431] text-white text-xs font-semibold flex items-center justify-center gap-2"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                חבר לחשבון Google לשמירה בענן
+              </button>
+            )}
+          </div>
+
+          {/* Share App with Friends */}
           <div className="bg-white rounded-2xl p-4 border border-[#EAE1D4] flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="font-semibold text-sm text-[#231F1D] truncate">
-                {userName}
+            <div>
+              <h3 className="text-sm font-bold text-[#231F1D]">
+                שתפו את BookMate עם חברים
+              </h3>
+              <p className="text-xs text-[#6C6259] mt-0.5">
+                כל חבר מקבל ספרייה פרטית משלו (כאורח או עם Google).
               </p>
-              <p className="text-xs text-[#6C6259] truncate">{userEmail}</p>
             </div>
             <button
               type="button"
-              onClick={onSignOut}
-              className="px-3 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+              onClick={onShareApp}
+              className="px-3.5 py-2.5 rounded-xl bg-[#B85038] hover:bg-[#973D28] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
             >
-              <LogOut className="w-3.5 h-3.5" />
-              התנתק
+              <Share2 className="w-3.5 h-3.5" />
+              שתף
             </button>
           </div>
 
-          {/* Family Allowlist Manager (Owner only) */}
+          {/* Family Shared Library Allowlist (Owner only) */}
           {isOwner && (
             <div className="bg-white rounded-2xl p-4 border border-[#EAE1D4] space-y-3">
               <div className="flex items-center gap-2">
                 <Users className="w-4 h-4 text-[#B85038]" />
                 <h3 className="text-sm font-bold text-[#231F1D]">
-                  בני משפחה מורשים
+                  שיתוף ספרייה משפחתית
                 </h3>
               </div>
               <p className="text-xs text-[#6C6259] leading-relaxed">
-                האפליקציה פרטית. הוסף כאן את כתובת ה-Gmail של אשתך כדי שתוכל
-                להתחבר עם Google, לנהל ספרייה אישית ולהציץ גם בספרייה שלך.
+                הוסף כאן את כתובת ה-Gmail של אשתך כדי שתוכלו להציץ אחד בספרייה
+                של השנייה (חברים ואורחים אחרים לעולם לא רואים את הספרים שלכם).
               </p>
 
               <div className="space-y-1.5">

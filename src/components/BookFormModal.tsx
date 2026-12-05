@@ -176,8 +176,15 @@ export function BookFormModal({
       );
       onClose();
     } catch (err) {
-      console.error(err);
-      setError("שגיאה בשמירת הספר. נסי שוב.");
+      console.error("Book save failed:", err);
+      const code = (err as { code?: string })?.code || "";
+      if (code === "permission-denied") {
+        setError("אין הרשאת שמירה לחשבון זה. נסי להתנתק ולהתחבר מחדש.");
+      } else if (err instanceof Error && err.message) {
+        setError(`שגיאה בשמירת הספר: ${err.message}`);
+      } else {
+        setError("שגיאה בשמירת הספר. נסי שוב.");
+      }
     } finally {
       setSaving(false);
     }
@@ -273,10 +280,16 @@ export function BookFormModal({
                         <p className="text-xs text-[#6C6259] truncate">
                           {item.author || "מחבר לא צוין"}
                         </p>
-                        {item.source === "libby" && (
+                        {item.source === "libby" ? (
                           <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#285D4D] bg-[#285D4D]/10 px-2 py-0.5 rounded-full mt-1">
                             קיים בליבי בית אריאלה
                             {item.libbyAvailable ? " · זמין!" : ""}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#6C6259] bg-[#F4EFE7] px-2 py-0.5 rounded-full mt-1">
+                            {item.source === "steimatzky"
+                              ? "קטלוג ספרים בעברית"
+                              : "מאגר סימניה"}
                           </span>
                         )}
                       </div>
