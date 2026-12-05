@@ -382,9 +382,28 @@ export async function searchSteimatzkyHebrew(
         "User-Agent": USER_AGENT,
         "Accept-Language": "he-IL,he;q=0.9",
       },
+      redirect: "manual",
       signal: AbortSignal.timeout(4500),
       next: { revalidate: 600 },
     });
+    // Bail out immediately if Steimatzky's anti-burst gate redirects to abuse.spd.co.il
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get("location") || "";
+      if (!loc || loc.includes("abuse.")) return [];
+      const followUrl = loc.startsWith("http")
+        ? loc
+        : `https://www.steimatzky.co.il${loc.startsWith("/") ? "" : "/"}${loc}`;
+      const followRes = await fetch(followUrl, {
+        headers: {
+          "User-Agent": USER_AGENT,
+          "Accept-Language": "he-IL,he;q=0.9",
+        },
+        redirect: "manual",
+        signal: AbortSignal.timeout(3500),
+      });
+      if (!followRes.ok) return [];
+      return parseSteimatzkyHtml(await followRes.text(), limit);
+    }
     if (!res.ok) return [];
     const html = await res.text();
     return parseSteimatzkyHtml(html, limit);
@@ -723,7 +742,7 @@ export function buildDefaultEvritAvailability(
   };
 }
 
-function pickBestCoverCandidate(
+export function pickBestCoverCandidate(
   title: string,
   author: string | null | undefined,
   candidates: SearchBookResult[]
@@ -852,9 +871,103 @@ export async function findOpenLibraryBookCover(
   return null;
 }
 
+const APPLE_NOISE_RE =
+  /\b(summary|study guide|shmoop|box set|complete collection|coloring book|trivia|companion|unofficial|analysis|workbook|myths and symbols)\b/i;
+
+function normalizeEnglishForMatch(input: string): string {
+  return normalizeHebrew(input)
+    .replace(/\bphilosopher\b/g, "sorcerer")
+    .replace(/\bphilosophers\b/g, "sorcerer")
+    .replace(/\bsorcerers\b/g, "sorcerer")
+    .replace(/\b(the|and|of|a|an|in|to|for|enhanced|edition|book|novel)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Fast (~300ms), keyless, high-res official book covers via Apple Books Search API.
+ * Strictly validates author last name + title word overlap and filters out study guides.
+ */
+export async function findAppleBooksCover(
+  englishTitle?: string | null,
+  englishAuthor?: string | null
+): Promise<string | null> {
+  if (!englishTitle?.trim()) return null;
+  try {
+    const term = [englishTitle.trim(), englishAuthor?.trim() || ""]
+      .filter(Boolean)
+      .join(" ");
+    const res = await fetch(
+      `https://itunes.apple.com/search?media=ebook&country=US&limit=8&term=${encodeURIComponent(term)}`,
+      {
+        headers: { "User-Agent": "BookMateApp/1.0" },
+        signal: AbortSignal.timeout(3500),
+        next: { revalidate: 86400 },
+      }
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      results?: Array<{
+        trackName?: string;
+        artistName?: string;
+        artworkUrl100?: string;
+      }>;
+    };
+
+    const targetNorm = normalizeEnglishForMatch(englishTitle);
+    const targetWords = targetNorm.split(" ").filter((w) => w.length > 1);
+    const authorLast =
+      normalizeHebrew(englishAuthor || "")
+        .split(" ")
+        .filter(Boolean)
+        .pop() || "";
+
+    const hit = (data.results || []).find((r) => {
+      const rawTitle = r.trackName || "";
+      const art = r.artworkUrl100 || "";
+      if (!art.startsWith("https://")) return false;
+      if (APPLE_NOISE_RE.test(rawTitle)) return false;
+
+      if (authorLast.length >= 3) {
+        const artistNorm = normalizeHebrew(r.artistName || "");
+        if (artistNorm && !artistNorm.includes(authorLast)) return false;
+      }
+
+      const candNorm = normalizeEnglishForMatch(rawTitle);
+      if (!candNorm) return false;
+      if (candNorm === targetNorm || candNorm.startsWith(targetNorm)) return true;
+      if (targetWords.length === 0) return false;
+
+      const candWords = new Set(candNorm.split(" ").filter((w) => w.length > 1));
+      const matched = targetWords.filter((w) => candWords.has(w)).length;
+      return matched / targetWords.length >= 0.75;
+    });
+
+    if (hit?.artworkUrl100) {
+      return hit.artworkUrl100.replace(/\/\d+x\d+bb\./, "/400x600bb.");
+    }
+  } catch {
+    // Graceful fallback to Open Library
+  }
+  return null;
+}
+
+/**
+ * Reliable English-edition cover lookup: Apple Books (~300ms high-res) -> Open Library fallback.
+ */
+export async function findEnglishBookCover(
+  englishTitle?: string | null,
+  englishAuthor?: string | null
+): Promise<string | null> {
+  if (!englishTitle?.trim()) return null;
+  const appleCover = await findAppleBooksCover(englishTitle, englishAuthor);
+  if (appleCover) return appleCover;
+  return findOpenLibraryBookCover(englishTitle, englishAuthor);
+}
+
 /**
  * Find the best real book cover image for a Hebrew book (Steimatzky Hebrew cover ->
- * Libby Tel Aviv Hebrew cover -> Open Library cover via official English title).
+ * Libby Tel Aviv Hebrew cover -> Apple Books -> Open Library via official English title).
  */
 export async function findBestBookCover(
   title: string,
@@ -865,5 +978,5 @@ export async function findBestBookCover(
 ): Promise<string | null> {
   const hebrewCover = await findHebrewBookCover(title, author, options);
   if (hebrewCover) return hebrewCover;
-  return findOpenLibraryBookCover(englishTitle, englishAuthor);
+  return findEnglishBookCover(englishTitle, englishAuthor);
 }

@@ -344,6 +344,65 @@ export function BookMateApp() {
     showToast("הספר נמחק מהספרייה");
   };
 
+  const handleFillSeriesCovers = async (seriesBooks: Book[]) => {
+    if (!user) return;
+    const missing = seriesBooks.filter((b) => !b.coverUrl);
+    if (missing.length === 0) return;
+
+    const token = await user.getIdToken();
+    let filled = 0;
+
+    // Fetch missing covers in small batches of 3 to stay fast & gentle on free-tier limits
+    for (let i = 0; i < missing.length; i += 3) {
+      const chunk = missing.slice(i, i + 3);
+      await Promise.all(
+        chunk.map(async (book) => {
+          try {
+            const params = new URLSearchParams({ title: book.title });
+            if (book.author) params.set("author", book.author);
+            const res = await fetch(`/api/books/metadata?${params.toString()}`, {
+              headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+            });
+            if (!res.ok) return;
+            const data = (await res.json()) as {
+              coverUrl?: string | null;
+              pages?: number | null;
+              englishTitle?: string | null;
+              englishAuthor?: string | null;
+            };
+            if (!data.coverUrl) return;
+            await updateBook(user.uid, book.id, {
+              title: book.title,
+              author: book.author,
+              genre: book.genre,
+              pages: book.pages ?? data.pages ?? null,
+              englishTitle: book.englishTitle ?? data.englishTitle ?? null,
+              englishAuthor: book.englishAuthor ?? data.englishAuthor ?? null,
+              seriesName: book.seriesName,
+              seriesOrder: book.seriesOrder,
+              coverUrl: data.coverUrl,
+              rating: book.rating,
+              status: book.status,
+              notes: book.notes,
+              source: book.source,
+              libbyId: book.libbyId,
+              finishedAt: book.finishedAt,
+            });
+            filled++;
+          } catch {
+            // Skip individual failures gracefully
+          }
+        })
+      );
+    }
+
+    showToast(
+      filled > 0
+        ? `הושלמו ${filled} כריכות לסדרה!`
+        : "לא נמצאו כריכות נוספות כרגע — אפשר לנסות שוב בעוד רגע."
+    );
+  };
+
   const handleCopyPartnerBook = async (book: Book) => {
     if (!user) return;
     if (copyingPartnerRef.current.has(book.id)) return;
@@ -572,6 +631,7 @@ export function BookMateApp() {
               setFormOpen(true);
             }}
             onCopyToMyWantToRead={handleCopyPartnerBook}
+            onFillSeriesCovers={handleFillSeriesCovers}
             onGoToRecommend={() => setActiveTab("recommend")}
           />
         ) : activeTab === "recommend" ? (

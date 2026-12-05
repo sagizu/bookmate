@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { GoogleGenAI, Type } from "@google/genai";
 import { verifyFirebaseIdToken } from "@/lib/auth-server";
 import {
+  findEnglishBookCover,
   findHebrewBookCover,
-  findOpenLibraryBookCover,
   mapGenreTextToCanonical,
   normalizeHebrew,
 } from "@/lib/catalogs";
@@ -221,7 +221,7 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
     const coverUrl = skipCover
       ? cached?.data.coverUrl ?? null
       : parallelHebrewCover ||
-        (await findOpenLibraryBookCover(englishTitle, englishAuthor));
+        (await findEnglishBookCover(englishTitle, englishAuthor));
 
     const data: BookMetadataResult = {
       genre: mapGenreTextToCanonical(parsed.genre),

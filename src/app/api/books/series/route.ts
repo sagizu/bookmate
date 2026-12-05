@@ -2,10 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { GoogleGenAI, Type } from "@google/genai";
 import { verifyFirebaseIdToken } from "@/lib/auth-server";
 import {
-  findHebrewBookCover,
+  findEnglishBookCover,
   mapGenreTextToCanonical,
   normalizeHebrew,
-  verifyLibbyBook,
+  pickBestCoverCandidate,
+  searchLibbyTelAviv,
+  searchSteimatzkyHebrew,
 } from "@/lib/catalogs";
 import { generateWithFallback } from "@/lib/gemini";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
@@ -206,45 +208,27 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Throttled cover & Libby ID enrichment (max concurrency 4, Libby first -> Steimatzky only on miss)
+    // 1. Pooled single-request Hebrew catalog lookup (avoids Steimatzky burst anti-scraping!)
+    const [pooledLibbyHits, pooledSteiHits] = await Promise.all([
+      searchLibbyTelAviv(seriesName, 20),
+      searchSteimatzkyHebrew(seriesName, 16),
+    ]);
+
+    // 2. Enrich ALL volumes in the series (up to 15) with concurrency 5:
+    //    Pooled Hebrew cover (Steimatzky/Libby) -> Apple Books high-res -> Open Library
     const enrichedBooks: SeriesBookCandidate[] = await mapWithConcurrency(
       rawBooks,
-      4,
+      5,
       async (b, idx) => {
         const cleanTitle = b.title!.trim().slice(0, 250);
-        let coverUrl: string | null = null;
-        let libbyId: string | null = null;
-        let verifiedInHebrew = false;
-
-        if (idx < 8) {
-          try {
-            const libby = await verifyLibbyBook(cleanTitle, author);
-            if (libby.found) {
-              libbyId = libby.libbyId;
-              coverUrl = libby.coverUrl;
-              verifiedInHebrew = true;
-            }
-            if (!coverUrl) {
-              coverUrl = await findHebrewBookCover(cleanTitle, author, {
-                skipLibby: true,
-              });
-              if (coverUrl) verifiedInHebrew = true;
-            }
-          } catch {
-            // Cover enrichment is purely best-effort
-          }
-        }
-
         const order =
           typeof b.order === "number" && b.order >= 1 && b.order <= 100
             ? Math.round(b.order)
             : idx + 1;
-
         const pages =
           typeof b.pages === "number" && b.pages >= 10 && b.pages <= 10000
             ? Math.round(b.pages)
             : null;
-
         const englishTitle = isHebrewWithoutEnglish
           ? null
           : b.englishTitle?.trim().slice(0, 250) || null;
@@ -252,6 +236,41 @@ export async function GET(request: NextRequest) {
           englishTitle && b.englishAuthor?.trim()
             ? b.englishAuthor.trim().slice(0, 200)
             : null;
+
+        let coverUrl: string | null = null;
+        let libbyId: string | null = null;
+        let verifiedInHebrew = false;
+
+        const libbyMatch = pickBestCoverCandidate(
+          cleanTitle,
+          author,
+          pooledLibbyHits
+        );
+        if (libbyMatch) {
+          libbyId = libbyMatch.libbyId || null;
+          coverUrl = libbyMatch.coverUrl || null;
+          verifiedInHebrew = true;
+        }
+
+        const steiMatch = pickBestCoverCandidate(
+          cleanTitle,
+          author,
+          pooledSteiHits
+        );
+        if (steiMatch) {
+          verifiedInHebrew = true;
+          if (!coverUrl && steiMatch.coverUrl) {
+            coverUrl = steiMatch.coverUrl;
+          }
+        }
+
+        if (!coverUrl && englishTitle) {
+          try {
+            coverUrl = await findEnglishBookCover(englishTitle, englishAuthor);
+          } catch {
+            // Best-effort cover fallback
+          }
+        }
 
         return {
           order,
@@ -261,7 +280,10 @@ export async function GET(request: NextRequest) {
           englishAuthor,
           coverUrl,
           libbyId,
-          verifiedInHebrew: idx < 8 ? verifiedInHebrew : undefined,
+          verifiedInHebrew:
+            pooledLibbyHits.length > 0 || pooledSteiHits.length > 0
+              ? verifiedInHebrew
+              : undefined,
         };
       }
     );

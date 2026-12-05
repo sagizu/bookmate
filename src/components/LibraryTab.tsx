@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Layers,
   LayoutList,
+  Loader2,
   Plus,
   Search,
   Sparkles,
@@ -37,6 +38,7 @@ interface LibraryTabProps {
   onOpenAdd: () => void;
   onEditBook: (book: Book) => void;
   onCopyToMyWantToRead: (book: Book) => Promise<void>;
+  onFillSeriesCovers?: (books: Book[]) => Promise<void>;
   onGoToRecommend: () => void;
 }
 
@@ -78,6 +80,7 @@ export function LibraryTab({
   onOpenAdd,
   onEditBook,
   onCopyToMyWantToRead,
+  onFillSeriesCovers,
   onGoToRecommend,
 }: LibraryTabProps) {
   const [statusFilter, setStatusFilter] = useState<BookStatus | "all">("all");
@@ -86,6 +89,7 @@ export function LibraryTab({
   const [sortBy, setSortBy] = useState<"recent" | "rating" | "title">("recent");
   const [groupSeries, setGroupSeries] = useState(true);
   const [expandedSeries, setExpandedSeries] = useState<Set<string>>(new Set());
+  const [fillingSeriesKey, setFillingSeriesKey] = useState<string | null>(null);
 
   const isViewingSelf = viewingUid === currentUid;
   const viewingProfile = profiles.find((p) => p.uid === viewingUid);
@@ -754,6 +758,42 @@ export function LibraryTab({
                 {/* Expanded Chronological Volumes */}
                 {isOpen && (
                   <div className="border-t border-[#EFE6D8] bg-[#FAF7F2]/50 divide-y divide-[#EFE6D8]">
+                    {isViewingSelf &&
+                      onFillSeriesCovers &&
+                      entry.books.some((b) => !b.coverUrl) && (
+                        <div className="px-3.5 py-2 bg-[#FAF7F2] flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-[#6C6259]">
+                            חסרות{" "}
+                            {entry.books.filter((b) => !b.coverUrl).length} כריכות
+                            בסדרה
+                          </span>
+                          <button
+                            type="button"
+                            disabled={fillingSeriesKey !== null}
+                            onClick={async () => {
+                              setFillingSeriesKey(entry.key);
+                              try {
+                                await onFillSeriesCovers(entry.books);
+                              } finally {
+                                setFillingSeriesKey(null);
+                              }
+                            }}
+                            className="h-8 px-3 rounded-xl bg-[#B85038]/12 hover:bg-[#B85038]/20 text-[#973D28] text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
+                          >
+                            {fillingSeriesKey === entry.key ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                משלים כריכות...
+                              </>
+                            ) : (
+                              <>
+                                <Sparkles className="w-3.5 h-3.5" />
+                                השלמת כריכות לסדרה
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      )}
                     {entry.books.map((vol) => {
                       const grUrl = buildGoodreadsUrl(
                         vol.title,

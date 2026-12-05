@@ -6,6 +6,7 @@ import {
   buildLibbySearchUrl,
   cleanHebrewTitle,
   decodeHtmlEntities,
+  findAppleBooksCover,
   findBestBookCover,
   mapGenreTextToCanonical,
   mapOverdriveSubjectsToGenre,
@@ -309,6 +310,58 @@ describe("findBestBookCover", () => {
 
     const cover = await findBestBookCover("ספר נדיר במיוחד שאין לו כריכה", null, null, null);
     expect(cover).toBeNull();
+  });
+
+  it("matches Apple Books covers (including UK/US Philosopher/Sorcerer) and rejects wrong sequels/study guides", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("itunes.apple.com") && url.includes("Philosopher")) {
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                trackName: "Shmoop Study Guide: Harry Potter and the Philosopher's Stone",
+                artistName: "Shmoop",
+                artworkUrl100: "https://is1-ssl.mzstatic.com/bad/100x100bb.jpg",
+              },
+              {
+                trackName: "Harry Potter and the Sorcerer's Stone (Enhanced Edition)",
+                artistName: "J.K. Rowling",
+                artworkUrl100: "https://is1-ssl.mzstatic.com/hp1/100x100bb.jpg",
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("itunes.apple.com") && url.includes("Secret")) {
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                trackName: "The Housemaid's Wedding",
+                artistName: "Freida McFadden",
+                artworkUrl100: "https://is1-ssl.mzstatic.com/wedding/100x100bb.jpg",
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ results: [] }), { status: 200 });
+    });
+
+    const hp1 = await findAppleBooksCover(
+      "Harry Potter and the Philosopher's Stone",
+      "J.K. Rowling"
+    );
+    expect(hp1).toBe("https://is1-ssl.mzstatic.com/hp1/400x600bb.jpg");
+
+    const wrongSequel = await findAppleBooksCover(
+      "The Housemaid's Secret",
+      "Freida McFadden"
+    );
+    expect(wrongSequel).toBeNull();
   });
 });
 
