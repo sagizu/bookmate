@@ -3,8 +3,6 @@ import {
   collection,
   deleteDoc,
   doc,
-  getDoc,
-  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -13,18 +11,15 @@ import {
   setDoc,
   Timestamp,
   updateDoc,
-  where,
   writeBatch,
   type Unsubscribe,
 } from "firebase/firestore";
-import { db, OWNER_EMAIL } from "@/lib/firebase";
+import { db } from "@/lib/firebase";
 import type {
-  AllowedEmailEntry,
   Book,
   BookSource,
   BookStatus,
   DismissedRecommendation,
-  UserProfile,
 } from "@/types/book";
 
 function toDate(val: unknown): Date {
@@ -137,37 +132,21 @@ export function normalizeBookPayload(input: BookWriteInput) {
   };
 }
 
-export async function checkIsHouseholdMember(
-  email: string | null | undefined,
-  emailVerified: boolean
-): Promise<boolean> {
-  if (!email || !emailVerified) return false;
-  const lower = email.trim().toLowerCase();
-  if (OWNER_EMAIL && lower === OWNER_EMAIL) return true;
-  try {
-    const snap = await getDoc(doc(db, "allowedEmails", lower));
-    return snap.exists();
-  } catch {
-    return false;
-  }
-}
-
 export async function upsertUserProfile(profile: {
   uid: string;
   displayName: string;
   email: string | null;
   photoURL: string | null;
   isGuest: boolean;
-  isHousehold: boolean;
 }): Promise<void> {
   const ref = doc(db, "users", profile.uid);
   const safeName =
     (
       profile.displayName ||
-      (profile.email ? profile.email.split("@")[0] : "אורח")
+      (profile.email ? profile.email.split("@")[0] : "אורח/ת")
     )
       .trim()
-      .slice(0, 100) || "אורח";
+      .slice(0, 100) || "אורח/ת";
 
   await setDoc(
     ref,
@@ -176,35 +155,9 @@ export async function upsertUserProfile(profile: {
       email: profile.isGuest ? null : profile.email,
       photoURL: sanitizeHttpUrl(profile.photoURL),
       isGuest: profile.isGuest,
-      isHousehold: profile.isGuest ? false : profile.isHousehold,
       updatedAt: serverTimestamp(),
     },
     { merge: true }
-  );
-}
-
-export function subscribeHouseholdProfiles(
-  onData: (profiles: UserProfile[]) => void,
-  onError?: (err: Error) => void
-): Unsubscribe {
-  const q = query(collection(db, "users"), where("isHousehold", "==", true));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list: UserProfile[] = snap.docs.map((d) => {
-        const data = d.data();
-        return {
-          uid: d.id,
-          displayName: String(data.displayName || data.email || "משתמש"),
-          email: typeof data.email === "string" ? data.email : null,
-          photoURL: typeof data.photoURL === "string" ? data.photoURL : null,
-          isGuest: Boolean(data.isGuest),
-          isHousehold: Boolean(data.isHousehold),
-        };
-      });
-      onData(list);
-    },
-    (err) => onError?.(err)
   );
 }
 
@@ -350,63 +303,4 @@ export async function dismissRecommendation(
     author: author.trim().slice(0, 200),
     createdAt: serverTimestamp(),
   });
-}
-
-export async function fetchAllowedEmails(): Promise<AllowedEmailEntry[]> {
-  const snap = await getDocs(collection(db, "allowedEmails"));
-  return snap.docs.map((d) => {
-    const data = d.data();
-    return {
-      id: d.id,
-      email: String(data.email || d.id),
-      label: String(data.label || ""),
-      addedAt: toDate(data.addedAt),
-    };
-  });
-}
-
-const STRICT_EMAIL_RE = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
-
-export async function addAllowedEmail(
-  email: string,
-  label: string
-): Promise<void> {
-  const normalized = email.trim().toLowerCase();
-  if (
-    normalized.length < 3 ||
-    normalized.length > 254 ||
-    !STRICT_EMAIL_RE.test(normalized)
-  ) {
-    throw new Error("כתובת מייל לא תקינה");
-  }
-  const cleanLabel = label.trim().slice(0, 60) || "בן/בת משפחה";
-  const ref = doc(db, "allowedEmails", normalized);
-  const existing = await getDoc(ref);
-  if (existing.exists()) {
-    await updateDoc(ref, { label: cleanLabel });
-    return;
-  }
-  await setDoc(ref, {
-    email: normalized,
-    label: cleanLabel,
-    addedAt: serverTimestamp(),
-  });
-}
-
-export async function removeAllowedEmail(
-  email: string,
-  memberUid?: string | null
-): Promise<void> {
-  const normalized = email.trim().toLowerCase();
-  await deleteDoc(doc(db, "allowedEmails", normalized));
-  if (memberUid) {
-    try {
-      await updateDoc(doc(db, "users", memberUid), {
-        isHousehold: false,
-        updatedAt: serverTimestamp(),
-      });
-    } catch {
-      // Best-effort: firestore.rules also re-checks allowedEmails on reads
-    }
-  }
 }

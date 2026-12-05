@@ -2,8 +2,8 @@
 
 import { useMemo, useState } from "react";
 import {
+  AlertTriangle,
   BookOpen,
-  BookmarkPlus,
   ChevronDown,
   ChevronUp,
   ExternalLink,
@@ -11,11 +11,11 @@ import {
   LayoutList,
   Loader2,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
   Star,
   Tag,
-  Users,
   X,
 } from "lucide-react";
 import { BookCover } from "@/components/BookCover";
@@ -26,18 +26,15 @@ import {
   buildLibbySearchUrl,
   normalizeHebrew,
 } from "@/lib/book-urls";
-import type { Book, BookStatus, UserProfile } from "@/types/book";
+import type { Book, BookStatus } from "@/types/book";
 
 interface LibraryTabProps {
-  currentUid: string;
-  viewingUid: string;
-  profiles: UserProfile[];
   books: Book[];
   loading: boolean;
-  onSelectViewingUid: (uid: string) => void;
+  loadError?: string | null;
+  onRetryLoad?: () => void;
   onOpenAdd: () => void;
   onEditBook: (book: Book) => void;
-  onCopyToMyWantToRead: (book: Book) => Promise<void>;
   onFillSeriesCovers?: (books: Book[]) => Promise<void>;
   onGoToRecommend: () => void;
 }
@@ -71,15 +68,12 @@ type DisplayEntry =
     };
 
 export function LibraryTab({
-  currentUid,
-  viewingUid,
-  profiles,
   books,
   loading,
-  onSelectViewingUid,
+  loadError,
+  onRetryLoad,
   onOpenAdd,
   onEditBook,
-  onCopyToMyWantToRead,
   onFillSeriesCovers,
   onGoToRecommend,
 }: LibraryTabProps) {
@@ -90,9 +84,6 @@ export function LibraryTab({
   const [groupSeries, setGroupSeries] = useState(true);
   const [expandedSeries, setExpandedSeries] = useState<Set<string>>(new Set());
   const [fillingSeriesKey, setFillingSeriesKey] = useState<string | null>(null);
-
-  const isViewingSelf = viewingUid === currentUid;
-  const viewingProfile = profiles.find((p) => p.uid === viewingUid);
 
   const stats = useMemo(() => {
     const readBooks = books.filter((b) => b.status === "read");
@@ -263,12 +254,8 @@ export function LibraryTab({
     return (
       <div
         key={book.id}
-        onClick={() => isViewingSelf && onEditBook(book)}
-        className={`bg-white rounded-2xl p-3.5 border border-[#EAE1D4] flex gap-3.5 transition-all ${
-          isViewingSelf
-            ? "cursor-pointer hover:border-[#D4C5B2] active:scale-[0.99]"
-            : ""
-        }`}
+        onClick={() => onEditBook(book)}
+        className="bg-white rounded-2xl p-3.5 border border-[#EAE1D4] flex gap-3.5 transition-all cursor-pointer hover:border-[#D4C5B2] active:scale-[0.99]"
       >
         <BookCover
           title={book.title}
@@ -348,62 +335,38 @@ export function LibraryTab({
               className="flex items-center justify-end gap-1.5 pt-2 border-t border-[#F4EFE7] flex-wrap"
               onClick={(e) => e.stopPropagation()}
             >
-              {!isViewingSelf ? (
+              {book.status === "want_to_read" && (
                 <>
                   <a
-                    href={goodreadsUrl}
+                    href={evritUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="min-h-[32px] text-[11px] font-semibold text-[#5B442A] bg-[#F4EFE7] hover:bg-[#EAE1D4] px-2.5 py-1 rounded-lg inline-flex items-center gap-1"
+                    className="min-h-[32px] text-[11px] font-semibold text-[#2F4B8C] bg-[#2F4B8C]/10 px-2.5 py-1 rounded-lg inline-flex items-center gap-1"
                   >
-                    Goodreads
+                    עברית
                     <ExternalLink className="w-3 h-3" />
                   </a>
-                  <button
-                    type="button"
-                    onClick={() => onCopyToMyWantToRead(book)}
-                    className="min-h-[32px] text-[11px] font-semibold text-[#B85038] bg-[#B85038]/10 hover:bg-[#B85038]/15 px-3 py-1 rounded-lg inline-flex items-center gap-1"
-                  >
-                    <BookmarkPlus className="w-3.5 h-3.5" />
-                    שמירה אצלי
-                  </button>
-                </>
-              ) : (
-                <>
-                  {book.status === "want_to_read" && (
-                    <>
-                      <a
-                        href={evritUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="min-h-[32px] text-[11px] font-semibold text-[#2F4B8C] bg-[#2F4B8C]/10 px-2.5 py-1 rounded-lg inline-flex items-center gap-1"
-                      >
-                        עברית
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                      <a
-                        href={libbyUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="min-h-[32px] text-[11px] font-semibold text-[#285D4D] bg-[#285D4D]/10 px-2.5 py-1 rounded-lg inline-flex items-center gap-1"
-                      >
-                        ליבי
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    </>
-                  )}
                   <a
-                    href={goodreadsUrl}
+                    href={libbyUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    title="צפייה ב-Goodreads"
-                    className="min-h-[32px] text-[11px] font-semibold text-[#5B442A] bg-[#F4EFE7] hover:bg-[#EAE1D4] px-2.5 py-1 rounded-lg inline-flex items-center gap-1 transition-colors"
+                    className="min-h-[32px] text-[11px] font-semibold text-[#285D4D] bg-[#285D4D]/10 px-2.5 py-1 rounded-lg inline-flex items-center gap-1"
                   >
-                    Goodreads
+                    ליבי
                     <ExternalLink className="w-3 h-3" />
                   </a>
                 </>
               )}
+              <a
+                href={goodreadsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="צפייה ב-Goodreads"
+                className="min-h-[32px] text-[11px] font-semibold text-[#5B442A] bg-[#F4EFE7] hover:bg-[#EAE1D4] px-2.5 py-1 rounded-lg inline-flex items-center gap-1 transition-colors"
+              >
+                Goodreads
+                <ExternalLink className="w-3 h-3" />
+              </a>
             </div>
           </div>
         </div>
@@ -413,48 +376,22 @@ export function LibraryTab({
 
   return (
     <div className="space-y-4">
-      {/* Family Switcher */}
-      {profiles.length > 1 && (
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
-          <Users className="w-4 h-4 text-[#6C6259] shrink-0" />
-          {profiles.map((p) => {
-            const active = p.uid === viewingUid;
-            const isMe = p.uid === currentUid;
-            return (
-              <button
-                key={p.uid}
-                type="button"
-                onClick={() => {
-                  setGenreFilter("all");
-                  onSelectViewingUid(p.uid);
-                }}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all ${
-                  active
-                    ? "bg-[#231F1D] text-white shadow-sm"
-                    : "bg-white text-[#524942] border border-[#EAE1D4] hover:bg-[#F4EFE7]"
-                }`}
-              >
-                {isMe
-                  ? "הספרייה שלי"
-                  : `הספרייה של ${p.displayName.split(" ")[0]}`}
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {!isViewingSelf && viewingProfile && (
-        <div className="bg-[#285D4D]/10 border border-[#285D4D]/20 text-[#1F4A3D] rounded-2xl px-4 py-2.5 text-xs flex items-center justify-between">
-          <span>
-            מצב צפייה בספרייה של <strong>{viewingProfile.displayName}</strong>
+      {loadError && (
+        <div className="bg-red-50 border border-red-200 text-red-800 rounded-2xl p-3.5 text-xs flex items-center justify-between gap-3">
+          <span className="inline-flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            {loadError}
           </span>
-          <button
-            type="button"
-            onClick={() => onSelectViewingUid(currentUid)}
-            className="font-semibold underline"
-          >
-            חזרה לשלי
-          </button>
+          {onRetryLoad && (
+            <button
+              type="button"
+              onClick={onRetryLoad}
+              className="px-3 py-1.5 rounded-xl bg-red-600 text-white font-semibold inline-flex items-center gap-1 shrink-0"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              רענון
+            </button>
+          )}
         </div>
       )}
 
@@ -633,7 +570,7 @@ export function LibraryTab({
             />
           ))}
         </div>
-      ) : displayEntries.length === 0 ? (
+      ) : loadError && books.length === 0 ? null : displayEntries.length === 0 ? (
         <div className="bg-white rounded-3xl border border-[#EAE1D4] p-8 text-center space-y-3">
           <div className="w-14 h-14 rounded-2xl bg-[#FAF7F2] border border-[#EAE1D4] mx-auto flex items-center justify-center text-[#B85038]">
             <BookOpen className="w-7 h-7" />
@@ -646,11 +583,11 @@ export function LibraryTab({
             </p>
             <p className="text-xs text-[#6C6259] mt-1">
               {books.length === 0
-                ? "הוסף/י כמה ספרים (או סדרה שלמה!) עם ציון 1–10 כדי שה-AI ילמד את הטעם שלך."
-                : "נסה/י לשנות את הסינון או מילת החיפוש."}
+                ? "הוספת כמה ספרים (או סדרה שלמה!) עם ציון 1–10 תעזור ל-AI ללמוד את הטעם שלך."
+                : "אפשר לשנות את הסינון או מילת החיפוש."}
             </p>
           </div>
-          {isViewingSelf && books.length === 0 && (
+          {books.length === 0 && (
             <div className="flex flex-wrap justify-center gap-2 pt-2">
               <button
                 type="button"
@@ -758,8 +695,7 @@ export function LibraryTab({
                 {/* Expanded Chronological Volumes */}
                 {isOpen && (
                   <div className="border-t border-[#EFE6D8] bg-[#FAF7F2]/50 divide-y divide-[#EFE6D8]">
-                    {isViewingSelf &&
-                      onFillSeriesCovers &&
+                    {onFillSeriesCovers &&
                       entry.books.some((b) => !b.coverUrl) && (
                         <div className="px-3.5 py-2 bg-[#FAF7F2] flex items-center justify-between gap-2">
                           <span className="text-[11px] text-[#6C6259]">
@@ -808,12 +744,8 @@ export function LibraryTab({
                       return (
                         <div
                           key={vol.id}
-                          onClick={() => isViewingSelf && onEditBook(vol)}
-                          className={`px-3.5 py-2.5 flex items-center gap-2.5 ${
-                            isViewingSelf
-                              ? "cursor-pointer hover:bg-white/80"
-                              : ""
-                          }`}
+                          onClick={() => onEditBook(vol)}
+                          className="px-3.5 py-2.5 flex items-center gap-2.5 cursor-pointer hover:bg-white/80"
                         >
                           <span className="w-6 text-center text-xs font-bold text-[#B85038] shrink-0">
                             #{vol.seriesOrder || "·"}
@@ -831,7 +763,7 @@ export function LibraryTab({
                             <div className="flex items-center gap-1.5 text-[10px] text-[#6C6259] mt-0.5 flex-wrap">
                               <span>{STATUS_LABELS[vol.status]}</span>
                               {vol.pages && <span>· {vol.pages} עמ׳</span>}
-                              {isViewingSelf && vol.status === "want_to_read" && (
+                              {vol.status === "want_to_read" && (
                                 <span
                                   className="inline-flex items-center gap-1.5 mr-1"
                                   onClick={(e) => e.stopPropagation()}
@@ -866,16 +798,6 @@ export function LibraryTab({
                                 <Star className="w-3 h-3 fill-current" />
                                 {vol.rating}
                               </span>
-                            )}
-                            {!isViewingSelf && (
-                              <button
-                                type="button"
-                                onClick={() => onCopyToMyWantToRead(vol)}
-                                className="h-8 px-2 rounded-lg bg-[#B85038]/10 hover:bg-[#B85038]/15 text-[#B85038] text-[11px] font-semibold inline-flex items-center gap-1"
-                              >
-                                <BookmarkPlus className="w-3.5 h-3.5" />
-                                <span className="hidden sm:inline">שמירה אצלי</span>
-                              </button>
                             )}
                             <a
                               href={grUrl}

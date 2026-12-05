@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   linkWithPopup,
   onAuthStateChanged,
@@ -26,16 +26,13 @@ import { FamilySettingsModal } from "@/components/FamilySettingsModal";
 import { LibraryTab } from "@/components/LibraryTab";
 import { RecommendationsTab } from "@/components/RecommendationsTab";
 import { StatsTab } from "@/components/StatsTab";
-import { isBookAlreadyInLibrary } from "@/lib/book-urls";
 import { auth, googleProvider } from "@/lib/firebase";
 import {
-  checkIsHouseholdMember,
   createBook,
   createBooksBatch,
   deleteBook,
   dismissRecommendation,
   subscribeDismissedRecommendations,
-  subscribeHouseholdProfiles,
   subscribeUserBooks,
   updateBook,
   upsertUserProfile,
@@ -45,7 +42,6 @@ import type {
   Book,
   DismissedRecommendation,
   RecommendationItem,
-  UserProfile,
 } from "@/types/book";
 
 type ActiveTab = "library" | "recommend" | "stats";
@@ -55,23 +51,19 @@ export function BookMateApp() {
   const [authLoading, setAuthLoading] = useState(true);
   const [signingIn, setSigningIn] = useState<"google" | "guest" | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [isHousehold, setIsHousehold] = useState(false);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("library");
-  const [profiles, setProfiles] = useState<UserProfile[]>([]);
-  const [viewingUid, setViewingUid] = useState<string>("");
 
   const [myBooks, setMyBooks] = useState<Book[]>([]);
-  const [partnerBooks, setPartnerBooks] = useState<Book[]>([]);
   const [myBooksLoading, setMyBooksLoading] = useState(true);
-  const [partnerBooksLoading, setPartnerBooksLoading] = useState(false);
+  const [booksLoadError, setBooksLoadError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
   const [dismissed, setDismissed] = useState<DismissedRecommendation[]>([]);
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingBook, setEditingBook] = useState<Book | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const copyingPartnerRef = useRef<Set<string>>(new Set());
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -87,16 +79,8 @@ export function BookMateApp() {
       setAuthError(null);
 
       if (nextUser) {
-        setViewingUid(nextUser.uid);
         const guest =
           nextUser.isAnonymous || !nextUser.email || !nextUser.emailVerified;
-        const householdMember = guest
-          ? false
-          : await checkIsHouseholdMember(
-              nextUser.email,
-              nextUser.emailVerified
-            );
-        setIsHousehold(householdMember);
 
         try {
           await upsertUserProfile({
@@ -109,18 +93,14 @@ export function BookMateApp() {
             email: guest ? null : nextUser.email,
             photoURL: guest ? null : nextUser.photoURL,
             isGuest: guest,
-            isHousehold: householdMember,
           });
         } catch (err) {
           console.error("Profile sync warning:", err);
         }
       } else {
-        setIsHousehold(false);
-        setProfiles([]);
         setMyBooks([]);
-        setPartnerBooks([]);
+        setBooksLoadError(null);
         setDismissed([]);
-        setViewingUid("");
         setFormOpen(false);
         setEditingBook(null);
       }
@@ -129,33 +109,22 @@ export function BookMateApp() {
     return () => unsub();
   }, []);
 
-  // Subscribe to household profiles ONLY for verified household members
-  useEffect(() => {
-    if (!user || !isHousehold) {
-      setProfiles([]);
-      return;
-    }
-
-    const unsubProfiles = subscribeHouseholdProfiles(
-      (list) => setProfiles(list),
-      (err) => console.error("Household profiles error:", err)
-    );
-    return () => unsubProfiles();
-  }, [user, isHousehold]);
-
-  // Subscribe to my books & dismissed recommendations (stable: never tears down when peeking at partner!)
+  // Subscribe to user's personal books & dismissed recommendations
   useEffect(() => {
     if (!user) return;
     setMyBooksLoading(true);
+    setBooksLoadError(null);
 
     const unsubMyBooks = subscribeUserBooks(
       user.uid,
       (list) => {
         setMyBooks(list);
+        setBooksLoadError(null);
         setMyBooksLoading(false);
       },
       (err) => {
         console.error("Books subscription error:", err);
+        setBooksLoadError("לא הצלחנו לטעון את הספרייה כרגע. אפשר לנסות שוב.");
         setMyBooksLoading(false);
       }
     );
@@ -169,34 +138,7 @@ export function BookMateApp() {
       unsubMyBooks();
       unsubDismissed();
     };
-  }, [user]);
-
-  // Subscribe to partner's books ONLY when peeking at another household member
-  useEffect(() => {
-    if (!user || !viewingUid || viewingUid === user.uid) {
-      setPartnerBooks([]);
-      setPartnerBooksLoading(false);
-      return;
-    }
-
-    setPartnerBooksLoading(true);
-    const unsub = subscribeUserBooks(
-      viewingUid,
-      (list) => {
-        setPartnerBooks(list);
-        setPartnerBooksLoading(false);
-      },
-      () => setPartnerBooksLoading(false)
-    );
-    return () => unsub();
-  }, [user, viewingUid]);
-
-  const viewedBooks =
-    !user || !viewingUid || viewingUid === user.uid ? myBooks : partnerBooks;
-  const booksLoading =
-    !user || !viewingUid || viewingUid === user.uid
-      ? myBooksLoading
-      : partnerBooksLoading;
+  }, [user, reloadTick]);
 
   const handleGoogleSignIn = async () => {
     setSigningIn("google");
@@ -245,13 +187,6 @@ export function BookMateApp() {
       setUser(linkedUser);
       const isNowGuest =
         linkedUser.isAnonymous || !linkedUser.email || !linkedUser.emailVerified;
-      const householdMember = isNowGuest
-        ? false
-        : await checkIsHouseholdMember(
-            linkedUser.email,
-            linkedUser.emailVerified
-          );
-      setIsHousehold(householdMember);
       await upsertUserProfile({
         uid: linkedUser.uid,
         displayName: isNowGuest
@@ -262,7 +197,6 @@ export function BookMateApp() {
         email: isNowGuest ? null : linkedUser.email,
         photoURL: isNowGuest ? null : linkedUser.photoURL,
         isGuest: isNowGuest,
-        isHousehold: householdMember,
       });
       showToast("החשבון חובר ל-Google! כל הספרים שלך נשמרו.");
     } catch (err) {
@@ -401,50 +335,6 @@ export function BookMateApp() {
         ? `הושלמו ${filled} כריכות לסדרה!`
         : "לא נמצאו כריכות נוספות כרגע — אפשר לנסות שוב בעוד רגע."
     );
-  };
-
-  const handleCopyPartnerBook = async (book: Book) => {
-    if (!user) return;
-    if (copyingPartnerRef.current.has(book.id)) return;
-    const alreadyExists = isBookAlreadyInLibrary(
-      {
-        title: book.title,
-        englishTitle: book.englishTitle,
-        seriesName: book.seriesName,
-        seriesOrder: book.seriesOrder,
-      },
-      myBooks
-    );
-    if (alreadyExists) {
-      showToast("הספר כבר קיים בספרייה שלך");
-      return;
-    }
-    copyingPartnerRef.current.add(book.id);
-    try {
-      await createBook(user.uid, {
-        title: book.title,
-        author: book.author,
-        genre: book.genre,
-        pages: book.pages,
-        englishTitle: book.englishTitle,
-        englishAuthor: book.englishAuthor,
-        seriesName: book.seriesName,
-        seriesOrder: book.seriesOrder,
-        coverUrl: book.coverUrl,
-        rating: null,
-        status: "want_to_read",
-        notes: "",
-        source: book.source,
-        libbyId: book.libbyId,
-        finishedAt: null,
-      });
-      showToast(`"${book.title}" נוסף ל"רוצה לקרוא" שלך`);
-    } catch (err) {
-      console.error("Copy partner book failed:", err);
-      showToast("לא הצלחנו לשמור את הספר כרגע. אפשר לנסות שוב.");
-    } finally {
-      copyingPartnerRef.current.delete(book.id);
-    }
   };
 
   const handleSaveRecommendation = async (rec: RecommendationItem) => {
@@ -616,12 +506,10 @@ export function BookMateApp() {
       <main className="flex-1 px-4 pt-4 pb-28">
         {activeTab === "library" ? (
           <LibraryTab
-            currentUid={user.uid}
-            viewingUid={viewingUid || user.uid}
-            profiles={profiles}
-            books={viewedBooks}
-            loading={booksLoading}
-            onSelectViewingUid={setViewingUid}
+            books={myBooks}
+            loading={myBooksLoading}
+            loadError={booksLoadError}
+            onRetryLoad={() => setReloadTick((t) => t + 1)}
             onOpenAdd={() => {
               setEditingBook(null);
               setFormOpen(true);
@@ -630,7 +518,6 @@ export function BookMateApp() {
               setEditingBook(book);
               setFormOpen(true);
             }}
-            onCopyToMyWantToRead={handleCopyPartnerBook}
             onFillSeriesCovers={handleFillSeriesCovers}
             onGoToRecommend={() => setActiveTab("recommend")}
           />
@@ -676,7 +563,6 @@ export function BookMateApp() {
           <button
             type="button"
             onClick={() => {
-              setViewingUid(user.uid);
               setEditingBook(null);
               setFormOpen(true);
             }}
@@ -733,7 +619,6 @@ export function BookMateApp() {
         userName={user.displayName || user.email || "מצב אורח"}
         isGuest={isGuest}
         bookCount={myBooks.length}
-        householdProfiles={profiles}
         onClose={handleCloseSettings}
         onSignOut={handleSignOut}
         onUpgradeToGoogle={handleUpgradeGuestToGoogle}

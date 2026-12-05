@@ -25,7 +25,3 @@ if (typeof window !== "undefined") {
 }
 
 export { app, auth, db, googleProvider };
-
-export const OWNER_EMAIL = (
-  process.env.NEXT_PUBLIC_OWNER_EMAIL || "sagizu@gmail.com"
-).toLowerCase();
