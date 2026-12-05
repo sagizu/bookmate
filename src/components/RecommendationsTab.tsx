@@ -1,19 +1,23 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   BookmarkPlus,
   Check,
   CheckCircle2,
   Clock,
   ExternalLink,
+  Layers,
   Loader2,
   Sparkles,
   ThumbsDown,
   RefreshCw,
 } from "lucide-react";
 import { BookCover } from "@/components/BookCover";
-import { buildGoodreadsUrl } from "@/lib/catalogs";
+import {
+  buildGoodreadsUrl,
+  isBookAlreadyInLibrary,
+} from "@/lib/book-urls";
 import {
   MOOD_OPTIONS,
   type Book,
@@ -46,6 +50,8 @@ export function RecommendationsTab({
   );
   const [modelUsed, setModelUsed] = useState<string | null>(null);
   const [savedTitles, setSavedTitles] = useState<Set<string>>(new Set());
+  const [savingTitle, setSavingTitle] = useState<string | null>(null);
+  const resultsRef = useRef<HTMLDivElement | null>(null);
 
   const ratedCount = books.filter(
     (b) => b.status === "read" && b.rating !== null
@@ -57,6 +63,9 @@ export function RecommendationsTab({
 
     setLoading(true);
     setError(null);
+    setTimeout(() => {
+      resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 60);
 
     try {
       const token = await getIdToken();
@@ -71,6 +80,8 @@ export function RecommendationsTab({
             title: b.title,
             author: b.author,
             genre: b.genre,
+            seriesName: b.seriesName,
+            seriesOrder: b.seriesOrder,
             rating: b.rating,
             status: b.status,
             notes: b.notes,
@@ -108,13 +119,27 @@ export function RecommendationsTab({
   };
 
   const handleSave = async (item: RecommendationItem) => {
-    await onSaveWantToRead(item);
-    setSavedTitles((prev) => new Set(prev).add(item.title));
+    if (savingTitle === item.title) return;
+    setSavingTitle(item.title);
+    try {
+      await onSaveWantToRead(item);
+      setSavedTitles((prev) => new Set(prev).add(item.title));
+    } catch {
+      setError("לא הצלחנו לשמור את הספר כרגע. נסה/י שוב.");
+    } finally {
+      setSavingTitle(null);
+    }
   };
 
   const handleDismiss = async (item: RecommendationItem) => {
+    const prevList = recommendations;
     setRecommendations((prev) => prev.filter((r) => r.title !== item.title));
-    await onDismissItem(item);
+    try {
+      await onDismissItem(item);
+    } catch {
+      setRecommendations(prevList);
+      setError("לא הצלחנו לעדכן כרגע. נסה/י שוב.");
+    }
   };
 
   return (
@@ -163,8 +188,26 @@ export function RecommendationsTab({
           value={customNote}
           onChange={(e) => setCustomNote(e.target.value)}
           placeholder="כיוון נוסף אופציונלי (למשל: כמו 'שלוש קומות', בלי אלימות, סיפור משפחתי...)"
-          className="w-full h-10 px-3.5 rounded-xl bg-white border border-[#DED3C3] focus:border-[#B85038] outline-none text-xs"
+          className="w-full h-10 px-3.5 rounded-xl bg-white border border-[#DED3C3] focus:border-[#B85038] outline-none text-[16px] sm:text-xs"
         />
+
+        {/* Quick Hint Chips */}
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+          {[
+            "ספר קצר לסופ״ש",
+            "מתח פסיכולוגי בלי אלימות קשה",
+            "כמו הספר האחרון שדירגתי 9+",
+          ].map((hint) => (
+            <button
+              key={hint}
+              type="button"
+              onClick={() => setCustomNote(hint)}
+              className="text-[11px] whitespace-nowrap px-2.5 py-1 rounded-full bg-white/90 hover:bg-white border border-[#E5DACB] text-[#6C6259]"
+            >
+              {hint}
+            </button>
+          ))}
+        </div>
 
         {/* Primary CTA */}
         <button
@@ -186,6 +229,9 @@ export function RecommendationsTab({
           )}
         </button>
       </div>
+
+      {/* Scroll target */}
+      <div ref={resultsRef} />
 
       {/* Error */}
       {error && (
@@ -233,7 +279,18 @@ export function RecommendationsTab({
           </div>
 
           {recommendations.map((rec) => {
-            const isSaved = savedTitles.has(rec.title);
+            const isSaved =
+              savedTitles.has(rec.title) ||
+              isBookAlreadyInLibrary(
+                {
+                  title: rec.title,
+                  englishTitle: rec.englishTitle,
+                  seriesName: rec.seriesName,
+                  seriesOrder: rec.seriesOrder,
+                },
+                books
+              );
+            const isSavingThis = savingTitle === rec.title;
             const libbyLink = rec.libby.directUrl || rec.libby.searchUrl;
             const evritLink = rec.evrit.directUrl || rec.evrit.searchUrl;
             const goodreadsLink =
@@ -263,6 +320,14 @@ export function RecommendationsTab({
                       <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#FAF7F2] border border-[#EAE1D4] text-[#6C6259]">
                         {rec.genre}
                       </span>
+
+                      {rec.seriesName && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#B85038]/10 text-[#B85038] inline-flex items-center gap-1">
+                          <Layers className="w-3 h-3" />
+                          {rec.seriesName}
+                          {rec.seriesOrder ? ` #${rec.seriesOrder}` : ""}
+                        </span>
+                      )}
 
                       {/* Libby Live Status Badge */}
                       {rec.libby.found && rec.libby.isAvailable && (
@@ -373,7 +438,7 @@ export function RecommendationsTab({
                 <div className="flex items-center gap-2 pt-0.5">
                   <button
                     type="button"
-                    disabled={isSaved}
+                    disabled={isSaved || isSavingThis}
                     onClick={() => handleSave(rec)}
                     className={`flex-1 h-9 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
                       isSaved
@@ -381,10 +446,12 @@ export function RecommendationsTab({
                         : "bg-[#FAF7F2] hover:bg-[#F1E9DD] text-[#231F1D] border border-[#E5DACB]"
                     }`}
                   >
-                    {isSaved ? (
+                    {isSavingThis ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#B85038]" />
+                    ) : isSaved ? (
                       <>
                         <Check className="w-3.5 h-3.5" />
-                        נשמר ל&ldquo;רוצה לקרוא&rdquo;
+                        נשמר בספרייה
                       </>
                     ) : (
                       <>

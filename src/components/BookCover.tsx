@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { BookOpen } from "lucide-react";
 
 const COVER_GRADIENTS = [
@@ -24,7 +24,7 @@ interface BookCoverProps {
   title: string;
   author?: string;
   coverUrl?: string | null;
-  size?: "sm" | "md" | "lg";
+  size?: "xs" | "sm" | "md" | "lg";
 }
 
 export function BookCover({
@@ -35,8 +35,15 @@ export function BookCover({
 }: BookCoverProps) {
   const [imgError, setImgError] = useState(false);
 
+  // Reset image error whenever a new coverUrl is selected
+  useEffect(() => {
+    setImgError(false);
+  }, [coverUrl]);
+
   const dims =
-    size === "sm"
+    size === "xs"
+      ? "w-9 h-13 rounded-md"
+      : size === "sm"
       ? "w-11 h-16 rounded-lg"
       : size === "lg"
       ? "w-24 h-36 rounded-xl"
@@ -52,6 +59,7 @@ export function BookCover({
           src={coverUrl}
           alt={title}
           loading="lazy"
+          referrerPolicy="no-referrer"
           onError={() => setImgError(true)}
           className="h-full w-full object-cover"
         />
@@ -61,15 +69,15 @@ export function BookCover({
 
   return (
     <div
-      className={`${dims} shrink-0 bg-gradient-to-br ${pickGradient(title)} text-white/95 shadow-sm ring-1 ring-black/10 flex flex-col justify-between p-2 relative overflow-hidden`}
+      className={`${dims} shrink-0 bg-gradient-to-br ${pickGradient(title)} text-white/95 shadow-sm ring-1 ring-black/10 flex flex-col justify-between p-1.5 relative overflow-hidden`}
     >
-      <div className="absolute inset-y-0 right-0 w-1.5 bg-black/20" />
-      <BookOpen className="w-3.5 h-3.5 opacity-75 shrink-0" />
+      <div className="absolute inset-y-0 right-0 w-1 bg-black/20" />
+      <BookOpen className="w-3 h-3 opacity-75 shrink-0" />
       <div className="overflow-hidden">
-        <p className="font-serif-he text-[10px] leading-tight font-bold line-clamp-3">
+        <p className="font-serif-he text-[9px] leading-tight font-bold line-clamp-3">
           {title}
         </p>
-        {size !== "sm" && author && (
+        {size !== "sm" && size !== "xs" && author && (
           <p className="text-[8px] opacity-75 truncate mt-0.5">{author}</p>
         )}
       </div>

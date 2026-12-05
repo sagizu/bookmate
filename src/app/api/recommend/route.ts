@@ -2,9 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { verifyFirebaseIdToken } from "@/lib/auth-server";
 import {
   generateRecommendations,
+  type LibraryBookInput,
   type RecommendRequestInput,
 } from "@/lib/gemini";
-import { checkRateLimit } from "@/lib/rate-limit";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 export const maxDuration = 60;
 
@@ -20,15 +21,24 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Per-user rate limit (guests get slightly tighter cap to protect shared free tier)
-    const maxPerWindow = user.isGuest ? 8 : 15;
-    const rate = checkRateLimit(user.uid, maxPerWindow, 10 * 60 * 1000);
-    if (!rate.allowed) {
+    // Dual-key rate limit: UID AND IP (defeats anonymous Sybil flooding!)
+    const ip = getClientIp(request);
+    const uidRate = checkRateLimit(
+      `rec:uid:${user.uid}`,
+      user.isGuest ? 8 : 15,
+      10 * 60 * 1000
+    );
+    const ipRate = checkRateLimit(`rec:ip:${ip}`, 20, 10 * 60 * 1000);
+    if (!uidRate.allowed || !ipRate.allowed) {
+      const retrySec = Math.max(uidRate.retryAfterSec, ipRate.retryAfterSec);
       return NextResponse.json(
         {
-          error: `הגעת למגבלת הבקשות הזמנית. אפשר לנסות שוב בעוד ${Math.ceil(rate.retryAfterSec / 60)} דקות.`,
+          error: `הגעת למגבלת הבקשות הזמנית. אפשר לנסות שוב בעוד ${Math.ceil(retrySec / 60)} דקות.`,
         },
-        { status: 429 }
+        {
+          status: 429,
+          headers: { "Retry-After": String(retrySec) },
+        }
       );
     }
 
@@ -40,11 +50,44 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Strictly cap every string field inside books[] and dismissed[] to prevent prompt stuffing
+    const safeBooks: LibraryBookInput[] = Array.isArray(body.books)
+      ? body.books.slice(0, 200).map((b) => ({
+          title: String(b?.title || "").slice(0, 250),
+          author: String(b?.author || "").slice(0, 200),
+          genre: typeof b?.genre === "string" ? b.genre.slice(0, 60) : null,
+          seriesName:
+            typeof b?.seriesName === "string"
+              ? b.seriesName.slice(0, 150)
+              : null,
+          seriesOrder:
+            typeof b?.seriesOrder === "number" &&
+            b.seriesOrder >= 1 &&
+            b.seriesOrder <= 100
+              ? Math.round(b.seriesOrder)
+              : null,
+          rating:
+            typeof b?.rating === "number" && b.rating >= 1 && b.rating <= 10
+              ? Math.round(b.rating)
+              : null,
+          status:
+            b?.status === "reading" || b?.status === "want_to_read"
+              ? b.status
+              : "read",
+          notes: typeof b?.notes === "string" ? b.notes.slice(0, 300) : "",
+        }))
+      : [];
+
+    const safeDismissed = Array.isArray(body.dismissed)
+      ? body.dismissed.slice(0, 150).map((d) => ({
+          title: String(d?.title || "").slice(0, 250),
+          author: String(d?.author || "").slice(0, 200),
+        }))
+      : [];
+
     const { recommendations, modelUsed } = await generateRecommendations({
-      books: Array.isArray(body.books) ? body.books.slice(0, 200) : [],
-      dismissed: Array.isArray(body.dismissed)
-        ? body.dismissed.slice(0, 150)
-        : [],
+      books: safeBooks,
+      dismissed: safeDismissed,
       moodLabel: String(body.moodLabel).slice(0, 80),
       moodPromptHint: String(body.moodPromptHint).slice(0, 300),
       customNote:
@@ -58,10 +101,7 @@ export async function POST(request: NextRequest) {
     const message = err instanceof Error ? err.message : String(err);
     if (message === "MISSING_GEMINI_API_KEY") {
       return NextResponse.json(
-        {
-          error:
-            "מפתח ה-Gemini API עדיין לא הוגדר בשרת (GEMINI_API_KEY).",
-        },
+        { error: "מפתח ה-Gemini API עדיין לא הוגדר בשרת (GEMINI_API_KEY)." },
         { status: 503 }
       );
     }

@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { GoogleGenAI, Type } from "@google/genai";
 import { mapGenreTextToCanonical, normalizeHebrew } from "@/lib/catalogs";
+import { parseNumberedHebrewTitle } from "@/lib/book-urls";
+import { generateWithFallback } from "@/lib/gemini";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { BOOK_GENRES } from "@/types/book";
 
 export interface BookMetadataResult {
@@ -8,7 +11,18 @@ export interface BookMetadataResult {
   pages: number | null;
   englishTitle: string | null;
   englishAuthor: string | null;
+  seriesName: string | null;
+  seriesOrder: number | null;
 }
+
+const EMPTY_METADATA: BookMetadataResult = {
+  genre: null,
+  pages: null,
+  englishTitle: null,
+  englishAuthor: null,
+  seriesName: null,
+  seriesOrder: null,
+};
 
 const metadataCache = new Map<
   string,
@@ -17,15 +31,12 @@ const metadataCache = new Map<
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 export async function GET(request: NextRequest) {
-  const title = request.nextUrl.searchParams.get("title")?.trim() || "";
-  const author = request.nextUrl.searchParams.get("author")?.trim() || "";
+  const title = request.nextUrl.searchParams.get("title")?.trim().slice(0, 250) || "";
+  const author = request.nextUrl.searchParams.get("author")?.trim().slice(0, 200) || "";
 
-  if (title.length < 2 || title.length > 250) {
-    return NextResponse.json({
-      genre: null,
-      pages: null,
-      englishTitle: null,
-      englishAuthor: null,
+  if (title.length < 2) {
+    return NextResponse.json(EMPTY_METADATA, {
+      headers: { "Cache-Control": "no-store" },
     });
   }
 
@@ -41,50 +52,101 @@ export async function GET(request: NextRequest) {
     });
   }
 
+  const ip = getClientIp(request);
+  const rate = checkRateLimit(`meta:${ip}`, 35, 10 * 60 * 1000);
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { ...EMPTY_METADATA, error: "rate_limited" },
+      {
+        status: 429,
+        headers: {
+          "Cache-Control": "no-store",
+          "Retry-After": String(rate.retryAfterSec),
+        },
+      }
+    );
+  }
+
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
-    return NextResponse.json({
-      genre: null,
-      pages: null,
-      englishTitle: null,
-      englishAuthor: null,
+    return NextResponse.json(EMPTY_METADATA, {
+      headers: { "Cache-Control": "no-store" },
     });
   }
 
   try {
     const ai = new GoogleGenAI({ apiKey });
-    const model = process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash";
+    const parsedNum = parseNumberedHebrewTitle(title);
+
     const prompt = `החזר מידע מדויק על הספר הספציפי "${title}"${author ? ` מאת ${author}` : ""}.
+${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNum.orderHint} בסדרה "${parsedNum.baseTitle}")` : ""}
 הקפד לא לבלבל עם ספרים אחרים של אותו סופר/ת!
-- genre: בחר אפשרות אחת בלבד מתוך הרשימה הבאה: ${BOOK_GENRES.join(" | ")}
-- pages: מספר העמודים המשוער במהדורה העברית (מספר שלם בין 50 ל-2000; אם לא ידוע החזר 0)
-- englishTitle: השם הרשמי המדויק באנגלית של הספר הזה בלבד (השם המקורי באנגלית אם הספר תורגם לעברית, או שם מהדורה אנגלית רשמית מפורסמת שיצאה לאור באנגלית). כלל ברזל: לעולם אל תמציא תרגום מילולי לאנגלית של ספר ישראלי! אם הספר נכתב במקור בעברית ולא יצא רשמית באנגלית — החזר מחרוזת ריקה "".
-- englishAuthor: שם הסופר/ת באנגלית (רק אם החזרת englishTitle לא ריק, אחרת "")`;
 
-    const res = await ai.models.generateContent({
-      model,
-      contents: prompt,
-      config: {
-        temperature: 0,
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            genre: { type: Type.STRING },
-            pages: { type: Type.INTEGER },
-            englishTitle: { type: Type.STRING },
-            englishAuthor: { type: Type.STRING },
+דוגמאות ייחוס:
+- "עוזרת הבית 1" / פרידה מקפדן -> originalLanguage: "en", hasOfficialEnglishEdition: true, englishTitle: "The Housemaid", englishAuthor: "Freida McFadden", seriesName: "עוזרת הבית", seriesOrder: 1, genre: "מתח ומסתורין", pages: 336
+- "עוזרת הבית 2" / פרידה מקפדן -> originalLanguage: "en", hasOfficialEnglishEdition: true, englishTitle: "The Housemaid's Secret", englishAuthor: "Freida McFadden", seriesName: "עוזרת הבית", seriesOrder: 2, genre: "מתח ומסתורין", pages: 336
+- "שלוש קומות" / אשכול נבו -> originalLanguage: "he", hasOfficialEnglishEdition: true, englishTitle: "Three Floors Up", englishAuthor: "Eshkol Nevo", seriesName: "", seriesOrder: 0, genre: "פרוזה ודרמה", pages: 312
+- "חוכמת הבייגלה" / אילן הייטנר -> originalLanguage: "he", hasOfficialEnglishEdition: false, englishTitle: "", englishAuthor: "", seriesName: "", seriesOrder: 0, genre: "הומור וקליל", pages: 240
+
+כללי פלט:
+- genre: בחר בדיוק אחד מתוך: ${BOOK_GENRES.join(" | ")}
+- pages: מספר עמודים משוער במהדורה העברית (שלם 50..2000; 0 אם לא ידוע)
+- originalLanguage: "he" / "en" / "other"
+- hasOfficialEnglishEdition: true רק אם הספר יצא רשמית באנגלית (מקור אנגלי או תרגום אנגלי רשמי). לעולם אל תמציא תרגום מילולי!
+- englishTitle: השם הרשמי באנגלית (ללא מספר סדרה מיותר כמו " 1"), או "" אם hasOfficialEnglishEdition=false
+- englishAuthor: שם הסופר/ת באנגלית אם englishTitle לא ריק, אחרת ""
+- seriesName: שם הסדרה בעברית אם הספר חלק מסדרה, אחרת ""
+- seriesOrder: מספר הספר בסדרה (1..100) או 0 אם ספר בודד`;
+
+    const { result: res } = await generateWithFallback(
+      ai,
+      (model) =>
+        ai.models.generateContent({
+          model,
+          contents: prompt,
+          config: {
+            temperature: 0,
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                genre: { type: Type.STRING },
+                pages: { type: Type.INTEGER },
+                originalLanguage: { type: Type.STRING },
+                hasOfficialEnglishEdition: { type: Type.BOOLEAN },
+                englishTitle: { type: Type.STRING },
+                englishAuthor: { type: Type.STRING },
+                seriesName: { type: Type.STRING },
+                seriesOrder: { type: Type.INTEGER },
+              },
+              required: [
+                "genre",
+                "pages",
+                "originalLanguage",
+                "hasOfficialEnglishEdition",
+                "englishTitle",
+                "englishAuthor",
+                "seriesName",
+                "seriesOrder",
+              ],
+            },
           },
-          required: ["genre", "pages", "englishTitle", "englishAuthor"],
-        },
-      },
-    });
+        }),
+      // Fast resilient order: 3.5-flash -> 3.5-flash-lite (high quota!) -> 3-flash-preview
+      ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3-flash-preview"]
+    );
 
-    const parsed = JSON.parse(res.text || "{}") as {
+    const rawText = (res.text || "{}").trim();
+    const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+    const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : "{}") as {
       genre?: string;
       pages?: number;
+      originalLanguage?: string;
+      hasOfficialEnglishEdition?: boolean;
       englishTitle?: string;
       englishAuthor?: string;
+      seriesName?: string;
+      seriesOrder?: number;
     };
 
     const pages =
@@ -95,31 +157,69 @@ export async function GET(request: NextRequest) {
         ? Math.round(parsed.pages)
         : null;
 
+    const isHebrewWithoutEnglish =
+      parsed.originalLanguage === "he" && !parsed.hasOfficialEnglishEdition;
+
+    const seriesName = parsed.seriesName?.trim().slice(0, 150) || null;
+    const seriesOrder =
+      seriesName &&
+      typeof parsed.seriesOrder === "number" &&
+      Number.isFinite(parsed.seriesOrder) &&
+      Math.round(parsed.seriesOrder) >= 1 &&
+      Math.round(parsed.seriesOrder) <= 100
+        ? Math.round(parsed.seriesOrder)
+        : null;
+
+    let englishTitle = isHebrewWithoutEnglish
+      ? null
+      : parsed.englishTitle?.trim().slice(0, 250) || null;
+    if (englishTitle && seriesOrder) {
+      // Strip accidental trailing " 1" / " Book 1" when it matches seriesOrder
+      const suffixRe = new RegExp(`(?:\\s*(?:Book|#)?\\s*${seriesOrder})\\s*$`, "i");
+      const cleanedEn = englishTitle.replace(suffixRe, "").trim();
+      if (cleanedEn.length >= 2) englishTitle = cleanedEn;
+    }
+
+    const englishAuthor =
+      englishTitle && parsed.englishAuthor?.trim()
+        ? parsed.englishAuthor.trim().slice(0, 200)
+        : null;
+
     const data: BookMetadataResult = {
       genre: mapGenreTextToCanonical(parsed.genre),
       pages,
-      englishTitle: parsed.englishTitle?.trim().slice(0, 250) || null,
-      englishAuthor: parsed.englishAuthor?.trim().slice(0, 200) || null,
+      englishTitle,
+      englishAuthor,
+      seriesName,
+      seriesOrder,
     };
 
-    if (metadataCache.size > 500) {
-      const firstKey = metadataCache.keys().next().value;
-      if (firstKey) metadataCache.delete(firstKey);
+    // NEVER cache all-null responses!
+    const hasAnyValue = Boolean(
+      data.genre || data.pages || data.englishTitle || data.seriesName
+    );
+    if (hasAnyValue) {
+      if (metadataCache.size > 500) {
+        const firstKey = metadataCache.keys().next().value;
+        if (firstKey) metadataCache.delete(firstKey);
+      }
+      metadataCache.set(cacheKey, { data, expiresAt: now + CACHE_TTL_MS });
+
+      return NextResponse.json(data, {
+        headers: {
+          "Cache-Control":
+            "public, s-maxage=86400, stale-while-revalidate=604800",
+        },
+      });
     }
-    metadataCache.set(cacheKey, { data, expiresAt: now + CACHE_TTL_MS });
 
     return NextResponse.json(data, {
-      headers: {
-        "Cache-Control":
-          "public, s-maxage=86400, stale-while-revalidate=604800",
-      },
+      headers: { "Cache-Control": "no-store" },
     });
-  } catch {
-    return NextResponse.json({
-      genre: null,
-      pages: null,
-      englishTitle: null,
-      englishAuthor: null,
+  } catch (err) {
+    console.error("Metadata lookup error:", err);
+    return NextResponse.json(EMPTY_METADATA, {
+      headers: { "Cache-Control": "no-store" },
     });
   }
 }

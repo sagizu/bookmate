@@ -12,6 +12,10 @@ describe("sanitizeHttpUrl", () => {
     expect(sanitizeHttpUrl("http://example.com/cover.jpg")).toBe(
       "http://example.com/cover.jpg"
     );
+    expect(sanitizeHttpUrl("HTTPS://example.com/cover.jpg")).toBe(
+      "https://example.com/cover.jpg"
+    );
+    expect(sanitizeHttpUrl("https://example.com/bad\nurl")).toBeNull();
     expect(sanitizeHttpUrl("javascript:alert(1)")).toBeNull();
     expect(sanitizeHttpUrl("data:image/png;base64,abc")).toBeNull();
     expect(sanitizeHttpUrl("")).toBeNull();
@@ -28,6 +32,8 @@ describe("normalizeBookPayload (matches firestore.rules constraints)", () => {
       pages: 380,
       englishTitle: " Funny Story ",
       englishAuthor: " Emily Henry ",
+      seriesName: " עוזרת הבית ",
+      seriesOrder: 1,
       coverUrl: null,
       rating: 9,
       status: "read",
@@ -44,6 +50,8 @@ describe("normalizeBookPayload (matches firestore.rules constraints)", () => {
       pages: 380,
       englishTitle: "Funny Story",
       englishAuthor: "Emily Henry",
+      seriesName: "עוזרת הבית",
+      seriesOrder: 1,
       coverUrl: null,
       rating: 9,
       status: "read",
@@ -87,5 +95,41 @@ describe("normalizeBookPayload (matches firestore.rules constraints)", () => {
     expect(result.coverUrl).toBeNull();
     expect(result.libbyId).toBeNull();
     expect(result.finishedAt).toBeNull();
+    expect(result.seriesName).toBeNull();
+    expect(result.seriesOrder).toBeNull();
+  });
+
+  it("clears orphan or out-of-range seriesOrder to match firestore.rules", () => {
+    const orphan = normalizeBookPayload({
+      title: "ספר בודד",
+      author: "",
+      seriesName: "   ",
+      seriesOrder: 2,
+      coverUrl: null,
+      rating: null,
+      status: "read",
+      notes: "",
+      source: null,
+      libbyId: null,
+      finishedAt: null,
+    });
+    expect(orphan.seriesName).toBeNull();
+    expect(orphan.seriesOrder).toBeNull();
+
+    const invalidNum = normalizeBookPayload({
+      title: "ספר בסדרה",
+      author: "",
+      seriesName: "החוק הראשון",
+      seriesOrder: 1.5,
+      coverUrl: null,
+      rating: null,
+      status: "read",
+      notes: "",
+      source: null,
+      libbyId: null,
+      finishedAt: null,
+    });
+    expect(invalidNum.seriesName).toBe("החוק הראשון");
+    expect(invalidNum.seriesOrder).toBeNull();
   });
 });

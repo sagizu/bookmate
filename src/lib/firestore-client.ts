@@ -13,6 +13,7 @@ import {
   Timestamp,
   updateDoc,
   where,
+  writeBatch,
   type Unsubscribe,
 } from "firebase/firestore";
 import { db, OWNER_EMAIL } from "@/lib/firebase";
@@ -34,7 +35,10 @@ function toDate(val: unknown): Date {
 export function sanitizeHttpUrl(url: string | null | undefined): string | null {
   if (!url) return null;
   const trimmed = url.trim().slice(0, 1500);
-  if (/^https?:\/\/.+/i.test(trimmed)) return trimmed;
+  if (/[\s\r\n]/.test(trimmed)) return null;
+  if (/^https?:\/\/.+/i.test(trimmed)) {
+    return trimmed.replace(/^https?/i, (proto) => proto.toLowerCase());
+  }
   return null;
 }
 
@@ -45,6 +49,8 @@ export interface BookWriteInput {
   pages?: number | null;
   englishTitle?: string | null;
   englishAuthor?: string | null;
+  seriesName?: string | null;
+  seriesOrder?: number | null;
   coverUrl: string | null;
   rating: number | null;
   status: BookStatus;
@@ -90,6 +96,21 @@ export function normalizeBookPayload(input: BookWriteInput) {
       ? Math.round(input.pages)
       : null;
 
+  const seriesName = input.seriesName
+    ? input.seriesName.trim().slice(0, 150) || null
+    : null;
+
+  const seriesOrder =
+    seriesName &&
+    input.seriesOrder !== null &&
+    input.seriesOrder !== undefined &&
+    Number.isFinite(input.seriesOrder) &&
+    Number.isInteger(input.seriesOrder) &&
+    input.seriesOrder >= 1 &&
+    input.seriesOrder <= 100
+      ? input.seriesOrder
+      : null;
+
   return {
     title,
     author: input.author.trim().slice(0, 200),
@@ -101,6 +122,8 @@ export function normalizeBookPayload(input: BookWriteInput) {
     englishAuthor: input.englishAuthor
       ? input.englishAuthor.trim().slice(0, 200) || null
       : null,
+    seriesName,
+    seriesOrder,
     coverUrl: sanitizeHttpUrl(input.coverUrl),
     rating,
     status,
@@ -208,6 +231,10 @@ export function subscribeUserBooks(
             typeof data.englishTitle === "string" ? data.englishTitle : null,
           englishAuthor:
             typeof data.englishAuthor === "string" ? data.englishAuthor : null,
+          seriesName:
+            typeof data.seriesName === "string" ? data.seriesName : null,
+          seriesOrder:
+            typeof data.seriesOrder === "number" ? data.seriesOrder : null,
           coverUrl: typeof data.coverUrl === "string" ? data.coverUrl : null,
           rating: typeof data.rating === "number" ? data.rating : null,
           status: (data.status as BookStatus) || "read",
@@ -237,6 +264,36 @@ export async function createBook(
     updatedAt: now,
   });
   return ref.id;
+}
+
+/**
+ * Atomically add multiple books (e.g. a whole book series) using Firestore writeBatch
+ * so partial failures never leave half a series behind.
+ */
+export async function createBooksBatch(
+  uid: string,
+  inputs: BookWriteInput[]
+): Promise<number> {
+  if (inputs.length === 0) return 0;
+  const bounded = inputs.slice(0, 100);
+  // Validate & normalize every book BEFORE starting the batch
+  const payloads = bounded.map((item) => normalizeBookPayload(item));
+
+  const batch = writeBatch(db);
+  const colRef = collection(db, "users", uid, "books");
+  const now = serverTimestamp();
+
+  for (const payload of payloads) {
+    const newDocRef = doc(colRef);
+    batch.set(newDocRef, {
+      ...payload,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  await batch.commit();
+  return payloads.length;
 }
 
 export async function updateBook(

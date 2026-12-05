@@ -30,6 +30,7 @@ import { auth, googleProvider } from "@/lib/firebase";
 import {
   checkIsHouseholdMember,
   createBook,
+  createBooksBatch,
   deleteBook,
   dismissRecommendation,
   subscribeDismissedRecommendations,
@@ -60,8 +61,9 @@ export function BookMateApp() {
   const [viewingUid, setViewingUid] = useState<string>("");
 
   const [myBooks, setMyBooks] = useState<Book[]>([]);
-  const [viewedBooks, setViewedBooks] = useState<Book[]>([]);
-  const [booksLoading, setBooksLoading] = useState(true);
+  const [partnerBooks, setPartnerBooks] = useState<Book[]>([]);
+  const [myBooksLoading, setMyBooksLoading] = useState(true);
+  const [partnerBooksLoading, setPartnerBooksLoading] = useState(false);
   const [dismissed, setDismissed] = useState<DismissedRecommendation[]>([]);
 
   const [formOpen, setFormOpen] = useState(false);
@@ -113,7 +115,11 @@ export function BookMateApp() {
         setIsHousehold(false);
         setProfiles([]);
         setMyBooks([]);
-        setViewedBooks([]);
+        setPartnerBooks([]);
+        setDismissed([]);
+        setViewingUid("");
+        setFormOpen(false);
+        setEditingBook(null);
       }
       setAuthLoading(false);
     });
@@ -134,22 +140,20 @@ export function BookMateApp() {
     return () => unsubProfiles();
   }, [user, isHousehold]);
 
-  // Subscribe to my books & dismissed recommendations (works for ALL signed-in users & guests!)
+  // Subscribe to my books & dismissed recommendations (stable: never tears down when peeking at partner!)
   useEffect(() => {
     if (!user) return;
+    setMyBooksLoading(true);
 
     const unsubMyBooks = subscribeUserBooks(
       user.uid,
       (list) => {
         setMyBooks(list);
-        if (viewingUid === user.uid) {
-          setViewedBooks(list);
-          setBooksLoading(false);
-        }
+        setMyBooksLoading(false);
       },
       (err) => {
         console.error("Books subscription error:", err);
-        setBooksLoading(false);
+        setMyBooksLoading(false);
       }
     );
 
@@ -162,28 +166,34 @@ export function BookMateApp() {
       unsubMyBooks();
       unsubDismissed();
     };
-  }, [user, viewingUid]);
+  }, [user]);
 
-  // Subscribe to partner's books when peeking (household only)
+  // Subscribe to partner's books ONLY when peeking at another household member
   useEffect(() => {
-    if (!user || !viewingUid) return;
-    if (viewingUid === user.uid) {
-      setViewedBooks(myBooks);
-      setBooksLoading(false);
+    if (!user || !viewingUid || viewingUid === user.uid) {
+      setPartnerBooks([]);
+      setPartnerBooksLoading(false);
       return;
     }
 
-    setBooksLoading(true);
+    setPartnerBooksLoading(true);
     const unsub = subscribeUserBooks(
       viewingUid,
       (list) => {
-        setViewedBooks(list);
-        setBooksLoading(false);
+        setPartnerBooks(list);
+        setPartnerBooksLoading(false);
       },
-      () => setBooksLoading(false)
+      () => setPartnerBooksLoading(false)
     );
     return () => unsub();
-  }, [user, viewingUid, myBooks]);
+  }, [user, viewingUid]);
+
+  const viewedBooks =
+    !user || !viewingUid || viewingUid === user.uid ? myBooks : partnerBooks;
+  const booksLoading =
+    !user || !viewingUid || viewingUid === user.uid
+      ? myBooksLoading
+      : partnerBooksLoading;
 
   const handleGoogleSignIn = async () => {
     setSigningIn("google");
@@ -286,6 +296,12 @@ export function BookMateApp() {
     }
   };
 
+  const handleSaveSeries = async (items: BookWriteInput[]) => {
+    if (!user) return;
+    const count = await createBooksBatch(user.uid, items);
+    showToast(`נוספו ${count} ספרים מהסדרה לספרייה!`);
+  };
+
   const handleDeleteBook = async (bookId: string) => {
     if (!user) return;
     await deleteBook(user.uid, bookId);
@@ -308,6 +324,8 @@ export function BookMateApp() {
       pages: book.pages,
       englishTitle: book.englishTitle,
       englishAuthor: book.englishAuthor,
+      seriesName: book.seriesName,
+      seriesOrder: book.seriesOrder,
       coverUrl: book.coverUrl,
       rating: null,
       status: "want_to_read",
@@ -328,6 +346,8 @@ export function BookMateApp() {
       pages: null,
       englishTitle: rec.englishTitle || null,
       englishAuthor: rec.englishAuthor || null,
+      seriesName: rec.seriesName || null,
+      seriesOrder: rec.seriesOrder || null,
       coverUrl: rec.coverUrl,
       rating: null,
       status: "want_to_read",
@@ -467,7 +487,7 @@ export function BookMateApp() {
               className="h-10 px-3 rounded-xl bg-white border border-[#EAE1D4] hover:bg-[#F4EFE7] flex items-center gap-1.5 text-xs font-semibold text-[#524942] transition-colors"
             >
               <Share2 className="w-4 h-4 text-[#B85038]" />
-              <span className="hidden xs:inline">שתף</span>
+              <span className="hidden sm:inline">שתף</span>
             </button>
 
             <button
@@ -588,8 +608,10 @@ export function BookMateApp() {
       <BookFormModal
         open={formOpen}
         editingBook={editingBook}
+        existingBooks={myBooks}
         onClose={() => setFormOpen(false)}
         onSave={handleSaveBook}
+        onSaveSeries={handleSaveSeries}
         onDelete={handleDeleteBook}
       />
 
@@ -606,7 +628,7 @@ export function BookMateApp() {
 
       {/* Toast Notification */}
       {toast && (
-        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 bg-[#231F1D] text-white text-xs font-medium px-4 py-2.5 rounded-full shadow-lg whitespace-nowrap">
+        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 bg-[#231F1D] text-white text-xs font-medium px-4 py-2.5 rounded-full shadow-lg max-w-[calc(100vw-2rem)] text-center pointer-events-none">
           {toast}
         </div>
       )}

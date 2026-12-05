@@ -25,6 +25,8 @@ export interface Book {
   pages: number | null;
   englishTitle: string | null;
   englishAuthor: string | null;
+  seriesName: string | null;
+  seriesOrder: number | null; // 1..100
   coverUrl: string | null;
   rating: number | null; // 1..10
   status: BookStatus;
@@ -34,6 +36,23 @@ export interface Book {
   finishedAt: string | null; // YYYY-MM-DD
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface SeriesBookCandidate {
+  order: number;
+  title: string;
+  pages: number | null;
+  englishTitle: string | null;
+  englishAuthor: string | null;
+  coverUrl: string | null;
+  libbyId: string | null;
+}
+
+export interface SeriesSearchResponse {
+  seriesName: string;
+  author: string;
+  genre: string | null;
+  books: SeriesBookCandidate[];
 }
 
 export interface UserProfile {
@@ -98,6 +117,8 @@ export interface RecommendationItem {
   author: string;
   englishTitle?: string | null;
   englishAuthor?: string | null;
+  seriesName?: string | null;
+  seriesOrder?: number | null;
   goodreadsUrl?: string;
   reason: string;
   shortSynopsis: string;
@@ -141,27 +162,38 @@ export const MOOD_OPTIONS: MoodOption[] = [
     promptHint: "רומן עמוק, מרגש ואנושי עם דמויות חזקות שנשארות בלב",
   },
   {
+    id: "series_next",
+    label: "המשך / סדרה",
+    emoji: "📚",
+    promptHint:
+      "המשכים ישירים לסדרות אהובות מהספרייה (הספר הבא בלבד), או ספר ראשון (#1 בלבד) בסדרה סוחפת חדשה בעברית",
+  },
+  {
     id: "israeli",
     label: "מקור ישראלי",
     emoji: "🇮🇱",
-    promptHint: "ספרות מקור ישראלית שנכתבה במקור בעברית על ידי סופר/ת ישראלי/ת",
+    promptHint:
+      "ספרות מקור ישראלית בלבד שנכתבה במקור בעברית על ידי סופר/ת ישראלי/ת (ללא תרגומים כלל)",
   },
   {
     id: "short",
     label: "קצר וקולע",
     emoji: "⚡",
-    promptHint: "ספר קצר יחסית או נובלה איכותית שאפשר לסיים בכמה ערבים",
+    promptHint:
+      "ספר קצר יחסית (עד ~240 עמודים) או נובלה מהודקת שאפשר לסיים בכמה ערבים",
   },
   {
     id: "nonfiction",
     label: "עיון והשראה",
     emoji: "🧠",
-    promptHint: "ספר עיון מרתק, ביוגרפיה, פסיכולוגיה, היסטוריה או מדע פופולרי בעברית",
+    promptHint:
+      "ספר עיון מרתק, ביוגרפיה, פסיכולוגיה, היסטוריה או מדע פופולרי בעברית",
   },
   {
     id: "surprise",
     label: "הפתע אותי",
     emoji: "✨",
-    promptHint: "פנינה ספרותית מפתיעה שמתאימה במדויק לטעם האישי אך לא בהכרח הבחירה הכי צפויה",
+    promptHint:
+      "פנינים ספרותיות מפתיעות ופחות מובנות מאליהן שמתאימות בול לטעם האישי — הימנע מרבי-מכר נדושים מדי",
   },
 ];

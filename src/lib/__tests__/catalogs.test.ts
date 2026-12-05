@@ -17,13 +17,14 @@ import {
 import type { SearchBookResult } from "@/types/book";
 
 describe("catalogs Hebrew helpers", () => {
-  it("cleans OverDrive Hebrew titles with English parentheticals and RLM markers", () => {
+  it("cleans OverDrive Hebrew titles while preserving numeric volume numbers", () => {
     expect(cleanHebrewTitle("שלוש קומות\u200F (The Reasonable Person)")).toBe(
       "שלוש קומות"
     );
     expect(cleanHebrewTitle("להעיר אריות (Waking up Lions)")).toBe(
       "להעיר אריות"
     );
+    expect(cleanHebrewTitle("עוזרת הבית (1)")).toBe("עוזרת הבית (1)");
     expect(cleanHebrewTitle("ספר (חלק א)")).toBe("ספר (חלק א)");
   });
 
@@ -187,6 +188,7 @@ describe("genre mapping helpers", () => {
     expect(mapGenreTextToCanonical("רומן רומנטי")).toBe("רומן רומנטי");
     expect(mapGenreTextToCanonical("מתח פסיכולוגי")).toBe("מתח ומסתורין");
     expect(mapGenreTextToCanonical("ספרות עיון ופסיכולוגיה")).toBe("עיון ופסיכולוגיה");
+    expect(mapGenreTextToCanonical("לא ידוע")).toBeNull();
     expect(mapGenreTextToCanonical("")).toBeNull();
   });
 });

@@ -36,6 +36,7 @@ export function StatsTab({
   const currentYear = new Date().getFullYear();
   const [selectedYear, setSelectedYear] = useState<number | "all">(currentYear);
   const [annualGoal, setAnnualGoal] = useState<number>(12);
+  const [goalDraft, setGoalDraft] = useState<string>("12");
   const [editingGoal, setEditingGoal] = useState(false);
 
   useEffect(() => {
@@ -43,7 +44,10 @@ export function StatsTab({
       const saved = window.localStorage.getItem(GOAL_STORAGE_KEY);
       if (saved) {
         const parsed = parseInt(saved, 10);
-        if (parsed >= 1 && parsed <= 365) setAnnualGoal(parsed);
+        if (parsed >= 1 && parsed <= 365) {
+          setAnnualGoal(parsed);
+          setGoalDraft(String(parsed));
+        }
       }
     } catch {
       // Ignore storage errors
@@ -53,11 +57,22 @@ export function StatsTab({
   const updateGoal = (next: number) => {
     const clamped = Math.max(1, Math.min(365, next));
     setAnnualGoal(clamped);
+    setGoalDraft(String(clamped));
     try {
       window.localStorage.setItem(GOAL_STORAGE_KEY, String(clamped));
     } catch {
       // Ignore storage errors
     }
+  };
+
+  const commitGoalDraft = () => {
+    const parsed = parseInt(goalDraft.trim(), 10);
+    if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 365) {
+      updateGoal(parsed);
+    } else {
+      setGoalDraft(String(annualGoal));
+    }
+    setEditingGoal(false);
   };
 
   const stats = useMemo(
@@ -174,18 +189,36 @@ export function StatsTab({
               </h3>
             </div>
             {editingGoal ? (
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => updateGoal(annualGoal - 1)}
+                  aria-label="הקטן יעד"
+                  className="w-8 h-8 rounded-lg bg-[#FAF7F2] border border-[#DED3C3] font-bold text-sm"
+                >
+                  −
+                </button>
                 <input
                   type="number"
                   min={1}
                   max={365}
-                  value={annualGoal}
-                  onChange={(e) => updateGoal(parseInt(e.target.value, 10) || 1)}
-                  className="w-16 h-8 px-2 rounded-lg border border-[#DED3C3] text-xs text-center"
+                  inputMode="numeric"
+                  value={goalDraft}
+                  onChange={(e) => setGoalDraft(e.target.value)}
+                  onBlur={commitGoalDraft}
+                  className="w-14 h-8 px-1 rounded-lg border border-[#DED3C3] text-[16px] sm:text-xs text-center font-semibold"
                 />
                 <button
                   type="button"
-                  onClick={() => setEditingGoal(false)}
+                  onClick={() => updateGoal(annualGoal + 1)}
+                  aria-label="הגדל יעד"
+                  className="w-8 h-8 rounded-lg bg-[#FAF7F2] border border-[#DED3C3] font-bold text-sm"
+                >
+                  +
+                </button>
+                <button
+                  type="button"
+                  onClick={commitGoalDraft}
                   className="text-xs font-semibold text-[#B85038] px-2 py-1"
                 >
                   אישור
@@ -286,6 +319,30 @@ export function StatsTab({
           </p>
         </div>
       </div>
+
+      {/* Empty Year State */}
+      {stats.booksReadCount === 0 && (
+        <div className="bg-white rounded-3xl p-6 border border-[#EAE1D4] text-center space-y-2.5">
+          <BookOpen className="w-8 h-8 text-[#B85038] mx-auto opacity-80" />
+          <p className="font-serif-he text-base font-bold text-[#231F1D]">
+            {selectedYear === "all"
+              ? "עדיין לא נרשמו ספרים שנקראו"
+              : `עדיין לא נרשמו ספרים שנקראו ב-${selectedYear}`}
+          </p>
+          <p className="text-xs text-[#6C6259]">
+            הוסף/י ספרים שסיימת לקרוא כדי לראות כאן גרפים, סה&quot;כ עמודים וז&apos;אנרים מובילים.
+          </p>
+          {selectedYear !== "all" && (
+            <button
+              type="button"
+              onClick={() => setSelectedYear("all")}
+              className="text-xs font-semibold text-[#B85038] underline"
+            >
+              עבור לסיכום כל הזמנים
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Monthly Reading Bar Chart (when viewing a specific year) */}
       {selectedYear !== "all" && stats.booksReadCount > 0 && (

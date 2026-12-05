@@ -2,20 +2,26 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
+  BookMarked,
   Check,
   ExternalLink,
   FileText,
+  Layers,
   Loader2,
+  Plus,
   Search,
+  Sparkles,
+  Star,
+  Tag,
   Trash2,
   X,
-  BookMarked,
-  Sparkles,
-  Tag,
 } from "lucide-react";
 import { BookCover } from "@/components/BookCover";
 import { RatingPicker } from "@/components/RatingPicker";
-import { buildGoodreadsUrl } from "@/lib/catalogs";
+import {
+  buildGoodreadsUrl,
+  isBookAlreadyInLibrary,
+} from "@/lib/book-urls";
 import type { BookWriteInput } from "@/lib/firestore-client";
 import {
   BOOK_GENRES,
@@ -23,20 +29,23 @@ import {
   type BookSource,
   type BookStatus,
   type SearchBookResult,
+  type SeriesSearchResponse,
 } from "@/types/book";
 
 interface BookFormModalProps {
   open: boolean;
   editingBook: Book | null;
+  existingBooks: Book[];
   onClose: () => void;
   onSave: (data: BookWriteInput, existingId?: string) => Promise<void>;
+  onSaveSeries: (books: BookWriteInput[]) => Promise<void>;
   onDelete?: (bookId: string) => Promise<void>;
 }
 
-const STATUS_OPTIONS: Array<{ value: BookStatus; label: string }> = [
-  { value: "read", label: "קראתי" },
-  { value: "reading", label: "קורא/ת עכשיו" },
-  { value: "want_to_read", label: "רוצה לקרוא" },
+const STATUS_OPTIONS: Array<{ value: BookStatus; label: string; short: string }> = [
+  { value: "read", label: "קראתי", short: "קראתי" },
+  { value: "reading", label: "קורא/ת עכשיו", short: "קורא/ת" },
+  { value: "want_to_read", label: "רוצה לקרוא", short: "רוצה" },
 ];
 
 const SOURCE_OPTIONS: Array<{ value: BookSource; label: string }> = [
@@ -51,26 +60,58 @@ interface CachedSearch {
   suggestions: string[];
 }
 
+interface SeriesDraftItem {
+  key: string;
+  order: number;
+  title: string;
+  pages: number | null;
+  englishTitle: string | null;
+  englishAuthor: string | null;
+  coverUrl: string | null;
+  libbyId: string | null;
+  selected: boolean;
+  alreadyInLibrary: boolean;
+  status: BookStatus;
+  rating: number | null;
+}
+
+function getLocalDateString(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
 export function BookFormModal({
   open,
   editingBook,
+  existingBooks,
   onClose,
   onSave,
+  onSaveSeries,
   onDelete,
 }: BookFormModalProps) {
+  const [mode, setMode] = useState<"single" | "series">("single");
+
+  // Single book search state
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<SearchBookResult[]>([]);
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [searching, setSearching] = useState(false);
   const [showDropdown, setShowDropdown] = useState(false);
 
+  // Single book form fields
   const [title, setTitle] = useState("");
   const [author, setAuthor] = useState("");
   const [genre, setGenre] = useState<string | null>(null);
   const [pages, setPages] = useState<string>("");
   const [englishTitle, setEnglishTitle] = useState<string | null>(null);
   const [englishAuthor, setEnglishAuthor] = useState<string | null>(null);
+  const [seriesName, setSeriesName] = useState("");
+  const [seriesOrder, setSeriesOrder] = useState("");
   const [detectingMeta, setDetectingMeta] = useState(false);
+  const [metaNotice, setMetaNotice] = useState<string | null>(null);
   const [coverUrl, setCoverUrl] = useState<string | null>(null);
   const [rating, setRating] = useState<number | null>(null);
   const [status, setStatus] = useState<BookStatus>("read");
@@ -79,30 +120,79 @@ export function BookFormModal({
   const [notes, setNotes] = useState("");
   const [finishedAt, setFinishedAt] = useState<string>("");
 
+  // Series mode state
+  const [seriesQuery, setSeriesQuery] = useState("");
+  const [searchingSeries, setSearchingSeries] = useState(false);
+  const [seriesDraftName, setSeriesDraftName] = useState("");
+  const [seriesDraftAuthor, setSeriesDraftAuthor] = useState("");
+  const [seriesDraftGenre, setSeriesDraftGenre] = useState<string | null>(null);
+  const [seriesDraftSource, setSeriesDraftSource] = useState<BookSource | null>(
+    "evrit"
+  );
+  const [seriesItems, setSeriesItems] = useState<SeriesDraftItem[]>([]);
+  const [expandedRatingKey, setExpandedRatingKey] = useState<string | null>(null);
+  const [seriesError, setSeriesError] = useState<string | null>(null);
+
+  // Shared action state
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const searchAbortRef = useRef<AbortController | null>(null);
   const searchCacheRef = useRef<Map<string, CachedSearch>>(new Map());
   const metaAbortRef = useRef<AbortController | null>(null);
+  const submitLockRef = useRef(false);
+
+  // Lock body scroll + Escape key close + abort pending fetches when modal closes
+  useEffect(() => {
+    if (!open) {
+      searchAbortRef.current?.abort();
+      metaAbortRef.current?.abort();
+      return;
+    }
+
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+      searchAbortRef.current?.abort();
+      metaAbortRef.current?.abort();
+    };
+  }, [open, onClose]);
 
   useEffect(() => {
     if (!open) return;
     setError(null);
+    setSeriesError(null);
+    setMetaNotice(null);
+    setConfirmDelete(false);
     setSearchQuery("");
     setSearchResults([]);
     setSuggestions([]);
     setShowDropdown(false);
     setDetectingMeta(false);
+    setExpandedRatingKey(null);
+    submitLockRef.current = false;
 
     if (editingBook) {
+      setMode("single");
       setTitle(editingBook.title);
       setAuthor(editingBook.author);
       setGenre(editingBook.genre || null);
       setPages(editingBook.pages ? String(editingBook.pages) : "");
       setEnglishTitle(editingBook.englishTitle || null);
       setEnglishAuthor(editingBook.englishAuthor || null);
+      setSeriesName(editingBook.seriesName || "");
+      setSeriesOrder(
+        editingBook.seriesOrder ? String(editingBook.seriesOrder) : ""
+      );
       setCoverUrl(editingBook.coverUrl);
       setRating(editingBook.rating);
       setStatus(editingBook.status);
@@ -111,25 +201,43 @@ export function BookFormModal({
       setNotes(editingBook.notes);
       setFinishedAt(editingBook.finishedAt || "");
     } else {
+      setMode("single");
       setTitle("");
       setAuthor("");
       setGenre(null);
       setPages("");
       setEnglishTitle(null);
       setEnglishAuthor(null);
+      setSeriesName("");
+      setSeriesOrder("");
       setCoverUrl(null);
       setRating(null);
       setStatus("read");
       setSource("evrit");
       setLibbyId(null);
       setNotes("");
-      setFinishedAt(new Date().toISOString().slice(0, 10));
+      setFinishedAt(getLocalDateString());
+
+      // Reset series draft
+      setSeriesQuery("");
+      setSeriesDraftName("");
+      setSeriesDraftAuthor("");
+      setSeriesDraftGenre(null);
+      setSeriesDraftSource("evrit");
+      setSeriesItems([]);
     }
   }, [open, editingBook]);
 
-  // Fast debounced prefix autocomplete with client-side cache & suggestions
+  // Auto-reset 2-tap delete confirm after 3.5s
   useEffect(() => {
-    if (!open || editingBook) return;
+    if (!confirmDelete) return;
+    const t = setTimeout(() => setConfirmDelete(false), 3500);
+    return () => clearTimeout(t);
+  }, [confirmDelete]);
+
+  // Fast debounced prefix autocomplete with client-side cache (never caches empty results)
+  useEffect(() => {
+    if (!open || editingBook || mode !== "single") return;
     const q = searchQuery.trim();
     if (q.length < 2) {
       setSearchResults([]);
@@ -168,33 +276,41 @@ export function BookFormModal({
           results: data.results || [],
           suggestions: data.suggestions || [],
         };
-        searchCacheRef.current.set(q, payload);
-        setSearchResults(payload.results);
-        setSuggestions(payload.suggestions);
-        setShowDropdown(true);
+        if (payload.results.length > 0 || payload.suggestions.length > 0) {
+          searchCacheRef.current.set(q, payload);
+        }
+        if (searchAbortRef.current === ctrl) {
+          setSearchResults(payload.results);
+          setSuggestions(payload.suggestions);
+          setShowDropdown(true);
+        }
       } catch (err) {
-        if ((err as Error).name !== "AbortError") {
+        if ((err as Error).name !== "AbortError" && searchAbortRef.current === ctrl) {
           setSearchResults([]);
           setSuggestions([]);
         }
       } finally {
-        setSearching(false);
+        if (searchAbortRef.current === ctrl) {
+          setSearching(false);
+        }
       }
-    }, 200);
+    }, 220);
 
     return () => clearTimeout(timer);
-  }, [searchQuery, open, editingBook]);
+  }, [searchQuery, open, editingBook, mode]);
 
   const detectMetadataInBackground = async (
     bookTitle: string,
     bookAuthor: string,
-    keepExistingGenre = false
+    keepExistingGenre = false,
+    manualTrigger = false
   ) => {
     if (!bookTitle.trim()) return;
     metaAbortRef.current?.abort();
     const ctrl = new AbortController();
     metaAbortRef.current = ctrl;
     setDetectingMeta(true);
+    setMetaNotice(null);
 
     try {
       const params = new URLSearchParams({ title: bookTitle.trim() });
@@ -202,25 +318,64 @@ export function BookFormModal({
       const res = await fetch(`/api/books/metadata?${params.toString()}`, {
         signal: ctrl.signal,
       });
-      if (!res.ok) return;
+      if (!res.ok) {
+        if (manualTrigger && metaAbortRef.current === ctrl) {
+          setMetaNotice("לא הצלחנו להשלים פרטים כרגע — אפשר להזין ידנית.");
+        }
+        return;
+      }
       const data = (await res.json()) as {
         genre?: string | null;
         pages?: number | null;
         englishTitle?: string | null;
         englishAuthor?: string | null;
+        seriesName?: string | null;
+        seriesOrder?: number | null;
       };
-      if (data.genre && !keepExistingGenre) {
+      if (metaAbortRef.current !== ctrl) return;
+
+      let filledCount = 0;
+      if (data.genre && (!keepExistingGenre || manualTrigger)) {
         setGenre(data.genre);
+        filledCount++;
       }
       if (data.pages) {
-        setPages((prev) => (prev ? prev : String(data.pages)));
+        setPages((prev) => (manualTrigger || !prev ? String(data.pages) : prev));
+        filledCount++;
       }
-      if (data.englishTitle) setEnglishTitle(data.englishTitle);
-      if (data.englishAuthor) setEnglishAuthor(data.englishAuthor);
-    } catch {
-      // Ignore abort / network errors
+      if (data.englishTitle) {
+        setEnglishTitle(data.englishTitle);
+        filledCount++;
+      }
+      if (data.englishAuthor) {
+        setEnglishAuthor(data.englishAuthor);
+      }
+      if (data.seriesName) {
+        setSeriesName((prev) => (prev ? prev : data.seriesName!));
+      }
+      if (data.seriesOrder) {
+        setSeriesOrder((prev) => (prev ? prev : String(data.seriesOrder)));
+      }
+
+      if (manualTrigger) {
+        setMetaNotice(
+          filledCount > 0
+            ? "פרטי הספר הושלמו אוטומטית!"
+            : "לא נמצא מידע נוסף — אפשר לעדכן ידנית."
+        );
+      }
+    } catch (err) {
+      if (
+        (err as Error).name !== "AbortError" &&
+        manualTrigger &&
+        metaAbortRef.current === ctrl
+      ) {
+        setMetaNotice("שגיאה בהשלמת הפרטים — אפשר להזין ידנית.");
+      }
     } finally {
-      setDetectingMeta(false);
+      if (metaAbortRef.current === ctrl) {
+        setDetectingMeta(false);
+      }
     }
   };
 
@@ -233,27 +388,142 @@ export function BookFormModal({
     setPages("");
     setEnglishTitle(null);
     setEnglishAuthor(null);
+    setSeriesName("");
+    setSeriesOrder("");
+    setMetaNotice(null);
+    // Always reset libbyId so switching from a Libby item to Steimatzky doesn't leak old libbyId
+    setLibbyId(item.libbyId || null);
     if (item.libbyId) {
-      setLibbyId(item.libbyId);
       setSource("libby");
     }
     const hasGenre = Boolean(item.genre);
     setGenre(item.genre || null);
-    // Always fetch pages + official English title (for Goodreads) + genre if missing
-    void detectMetadataInBackground(item.title, item.author, hasGenre);
+    void detectMetadataInBackground(item.title, item.author, hasGenre, false);
     setSearchQuery("");
     setShowDropdown(false);
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSearchSeries = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const q = seriesQuery.trim();
+    if (q.length < 2) {
+      setSeriesError("יש להזין שם סדרה לחיפוש (למשל: טרילוגיית החוק הראשון)");
+      return;
+    }
+
+    setSearchingSeries(true);
+    setSeriesError(null);
+    setExpandedRatingKey(null);
+    try {
+      const res = await fetch(`/api/books/series?q=${encodeURIComponent(q)}`);
+      const data = (await res.json()) as Partial<SeriesSearchResponse> & {
+        error?: string;
+      };
+      if (!res.ok || !data.books || data.books.length === 0) {
+        throw new Error(data.error || "לא נמצאו ספרים לסדרה זו");
+      }
+
+      const sName = data.seriesName || q;
+      setSeriesDraftName(sName);
+      setSeriesDraftAuthor(data.author || "");
+      setSeriesDraftGenre(data.genre || null);
+
+      const items: SeriesDraftItem[] = data.books.map((b, idx) => {
+        const exists = isBookAlreadyInLibrary(
+          {
+            title: b.title,
+            englishTitle: b.englishTitle,
+            seriesName: sName,
+            seriesOrder: b.order,
+          },
+          existingBooks
+        );
+        return {
+          key: `${b.order}-${idx}-${b.title}`,
+          order: b.order,
+          title: b.title,
+          pages: b.pages,
+          englishTitle: b.englishTitle,
+          englishAuthor: b.englishAuthor,
+          coverUrl: b.coverUrl,
+          libbyId: b.libbyId,
+          selected: !exists,
+          alreadyInLibrary: exists,
+          status: "read",
+          rating: null,
+        };
+      });
+
+      setSeriesItems(items);
+    } catch (err) {
+      setSeriesError(
+        err instanceof Error ? err.message : "שגיאה בחיפוש הסדרה. נסה/י שוב."
+      );
+    } finally {
+      setSearchingSeries(false);
+    }
+  };
+
+  const handleAddManualSeriesVolume = () => {
+    const nextOrder =
+      seriesItems.length > 0
+        ? Math.max(...seriesItems.map((x) => x.order)) + 1
+        : 1;
+    setSeriesItems((prev) => [
+      ...prev,
+      {
+        key: `manual-${Date.now()}`,
+        order: nextOrder,
+        title: "",
+        pages: null,
+        englishTitle: null,
+        englishAuthor: null,
+        coverUrl: null,
+        libbyId: null,
+        selected: true,
+        alreadyInLibrary: false,
+        status: "want_to_read",
+        rating: null,
+      },
+    ]);
+  };
+
+  const applyBulkSeriesStatus = (nextStatus: BookStatus) => {
+    setSeriesItems((prev) =>
+      prev.map((item) =>
+        item.selected
+          ? {
+              ...item,
+              status: nextStatus,
+              rating: nextStatus === "want_to_read" ? null : item.rating,
+            }
+          : item
+      )
+    );
+  };
+
+  const selectedSeriesCount = seriesItems.filter(
+    (item) => item.selected && item.title.trim().length > 0
+  ).length;
+
+  const handleSubmitSingle = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLockRef.current) return;
     if (!title.trim()) {
       setError("יש להזין שם ספר");
       return;
     }
 
     const parsedPages = pages.trim() ? parseInt(pages.trim(), 10) : null;
+    if (parsedPages !== null && (parsedPages < 1 || parsedPages > 10000)) {
+      setError("מספר העמודים חייב להיות בין 1 ל-10,000");
+      return;
+    }
+    const parsedOrder = seriesOrder.trim()
+      ? parseInt(seriesOrder.trim(), 10)
+      : null;
 
+    submitLockRef.current = true;
     setSaving(true);
     setError(null);
     try {
@@ -262,12 +532,14 @@ export function BookFormModal({
           title: title.trim(),
           author: author.trim(),
           genre,
-          pages:
-            parsedPages && Number.isFinite(parsedPages) && parsedPages > 0
-              ? parsedPages
-              : null,
+          pages: parsedPages,
           englishTitle,
           englishAuthor,
+          seriesName: seriesName.trim() || null,
+          seriesOrder:
+            seriesName.trim() && parsedOrder && parsedOrder >= 1 && parsedOrder <= 100
+              ? parsedOrder
+              : null,
           coverUrl,
           rating: status === "want_to_read" ? null : rating,
           status,
@@ -291,12 +563,60 @@ export function BookFormModal({
       }
     } finally {
       setSaving(false);
+      submitLockRef.current = false;
     }
   };
 
-  const handleDelete = async () => {
+  const handleSubmitSeries = async () => {
+    if (submitLockRef.current) return;
+    const chosen = seriesItems.filter(
+      (item) => item.selected && item.title.trim().length > 0
+    );
+    if (chosen.length === 0) {
+      setSeriesError("יש לבחור לפחות ספר אחד מהסדרה להוספה.");
+      return;
+    }
+
+    submitLockRef.current = true;
+    setSaving(true);
+    setSeriesError(null);
+    try {
+      const today = getLocalDateString();
+      const sName = seriesDraftName.trim() || seriesQuery.trim() || null;
+      const payloads: BookWriteInput[] = chosen.map((item) => ({
+        title: item.title.trim(),
+        author: seriesDraftAuthor.trim(),
+        genre: seriesDraftGenre,
+        pages: item.pages,
+        englishTitle: item.englishTitle,
+        englishAuthor: item.englishAuthor,
+        seriesName: sName,
+        seriesOrder: item.order,
+        coverUrl: item.coverUrl,
+        rating: item.status === "want_to_read" ? null : item.rating,
+        status: item.status,
+        notes: "",
+        source: item.libbyId ? "libby" : seriesDraftSource,
+        libbyId: item.libbyId,
+        finishedAt: item.status === "read" ? today : null,
+      }));
+      await onSaveSeries(payloads);
+      onClose();
+    } catch (err) {
+      console.error("Series save failed:", err);
+      setSeriesError("לא הצלחנו לשמור את הסדרה כרגע. נסה/י שוב.");
+    } finally {
+      setSaving(false);
+      submitLockRef.current = false;
+    }
+  };
+
+  const handleDeleteClick = async () => {
     if (!editingBook || !onDelete) return;
-    if (!window.confirm(`למחוק את "${editingBook.title}" מהספרייה?`)) return;
+    if (!confirmDelete) {
+      setConfirmDelete(true);
+      return;
+    }
     setDeleting(true);
     try {
       await onDelete(editingBook.id);
@@ -306,6 +626,7 @@ export function BookFormModal({
       setError("לא ניתן היה למחוק את הספר.");
     } finally {
       setDeleting(false);
+      setConfirmDelete(false);
     }
   };
 
@@ -314,387 +635,814 @@ export function BookFormModal({
     : null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-[2px] p-0 sm:p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-[2px] p-0 sm:p-4"
+      onClick={onClose}
+    >
       <div
         className="w-full max-w-lg max-h-[92dvh] bg-[#FAF7F2] rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden border border-[#EAE1D4]"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 bg-white border-b border-[#EAE1D4]">
-          <div className="flex items-center gap-2">
-            <BookMarked className="w-5 h-5 text-[#B85038]" />
-            <h2 className="font-serif-he text-xl font-bold text-[#231F1D]">
-              {editingBook ? "עריכת ספר" : "הוספת ספר חדש"}
-            </h2>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="סגור"
-            className="p-2 rounded-full hover:bg-[#F4EFE7] text-[#6C6259]"
-          >
-            <X className="w-5 h-5" />
-          </button>
+        {/* Mobile Drag Handle */}
+        <div className="bg-white pt-2 sm:hidden">
+          <div className="w-10 h-1 rounded-full bg-[#DED3C3] mx-auto" />
         </div>
 
-        {/* Scrollable Content */}
-        <form
-          onSubmit={handleSubmit}
-          className="flex-1 overflow-y-auto px-5 py-4 space-y-5"
-        >
-          {/* Fast Prefix Autocomplete Search (for new books) */}
-          {!editingBook && (
-            <div className="space-y-2 relative">
-              <label className="text-xs font-semibold text-[#6C6259] flex items-center gap-1.5">
-                <Search className="w-3.5 h-3.5 text-[#B85038]" />
-                חיפוש מהיר (השלמה אוטומטית לשם, מחבר, כריכה, ז&apos;אנר ועמודים)
-              </label>
-              <div className="relative">
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  onFocus={() => {
-                    if (searchResults.length > 0 || suggestions.length > 0) {
-                      setShowDropdown(true);
-                    }
-                  }}
-                  placeholder="התחל/י להקליד שם ספר או מחבר (למשל: סיפור מצ)..."
-                  className="w-full h-11 pr-10 pl-10 rounded-xl bg-white border border-[#DED3C3] focus:border-[#B85038] focus:ring-2 focus:ring-[#B85038]/15 outline-none text-sm"
-                />
-                <Search className="w-4 h-4 text-[#9B8F82] absolute right-3.5 top-3.5" />
-                {searching && (
-                  <Loader2 className="w-4 h-4 text-[#B85038] animate-spin absolute left-3.5 top-3.5" />
-                )}
-              </div>
+        {/* Header + Mode Switcher */}
+        <div className="px-5 py-3.5 bg-white border-b border-[#EAE1D4] space-y-3 shrink-0">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              {mode === "series" ? (
+                <Layers className="w-5 h-5 text-[#B85038]" />
+              ) : (
+                <BookMarked className="w-5 h-5 text-[#B85038]" />
+              )}
+              <h2 className="font-serif-he text-xl font-bold text-[#231F1D]">
+                {editingBook
+                  ? "עריכת ספר"
+                  : mode === "series"
+                  ? "הוספת סדרת ספרים"
+                  : "הוספת ספר חדש"}
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="סגור"
+              className="p-2 rounded-full hover:bg-[#F4EFE7] text-[#6C6259]"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
 
-              {showDropdown &&
-                (suggestions.length > 0 || searchResults.length > 0) && (
-                  <div className="bg-white rounded-2xl border border-[#EAE1D4] shadow-lg max-h-72 overflow-y-auto divide-y divide-[#F2ECE2]">
-                    {/* Tappable prefix completion chips */}
-                    {suggestions.length > 0 && (
-                      <div className="p-2.5 bg-[#FAF7F2]/70 flex items-center gap-1.5 flex-wrap">
-                        <span className="text-[10px] font-semibold text-[#6C6259]">
-                          השלמות:
-                        </span>
-                        {suggestions.slice(0, 4).map((s) => (
+          {/* Segmented Control (only when adding) */}
+          {!editingBook && (
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-[#F4EFE7]">
+              <button
+                type="button"
+                onClick={() => setMode("single")}
+                className={`h-9 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
+                  mode === "single"
+                    ? "bg-white text-[#231F1D] shadow-xs"
+                    : "text-[#6C6259] hover:text-[#231F1D]"
+                }`}
+              >
+                <BookMarked className="w-3.5 h-3.5" />
+                ספר בודד
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode("series")}
+                className={`h-9 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
+                  mode === "series"
+                    ? "bg-white text-[#B85038] shadow-xs"
+                    : "text-[#6C6259] hover:text-[#231F1D]"
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                סדרת ספרים
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* ============================================================
+            MODE 1: SINGLE BOOK FORM
+           ============================================================ */}
+        {mode === "single" ? (
+          <>
+            <form
+              id="single-book-form"
+              onSubmit={handleSubmitSingle}
+              className="flex-1 overflow-y-auto px-5 py-4 space-y-5"
+            >
+              {/* Fast Prefix Autocomplete Search (for new books) */}
+              {!editingBook && (
+                <div className="space-y-2 relative">
+                  <label className="text-xs font-semibold text-[#6C6259] flex items-center gap-1.5">
+                    <Search className="w-3.5 h-3.5 text-[#B85038]" />
+                    חיפוש מהיר (ממלא שם, מחבר, כריכה, ז&apos;אנר, עמודים וסדרה)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      onFocus={() => {
+                        if (searchResults.length > 0 || suggestions.length > 0) {
+                          setShowDropdown(true);
+                        }
+                      }}
+                      placeholder="התחל/י להקליד שם ספר או מחבר..."
+                      className="w-full h-11 pr-10 pl-10 rounded-xl bg-white border border-[#DED3C3] focus:border-[#B85038] focus:ring-2 focus:ring-[#B85038]/15 outline-none text-[16px] sm:text-sm"
+                    />
+                    <Search className="w-4 h-4 text-[#9B8F82] absolute right-3.5 top-3.5" />
+                    {searching && (
+                      <Loader2 className="w-4 h-4 text-[#B85038] animate-spin absolute left-3.5 top-3.5" />
+                    )}
+                  </div>
+
+                  {showDropdown &&
+                    (suggestions.length > 0 || searchResults.length > 0) && (
+                      <div className="bg-white rounded-2xl border border-[#EAE1D4] shadow-lg max-h-72 overflow-y-auto divide-y divide-[#F2ECE2]">
+                        {suggestions.length > 0 && (
+                          <div className="p-2.5 bg-[#FAF7F2]/70 flex items-center gap-1.5 flex-wrap">
+                            <span className="text-[10px] font-semibold text-[#6C6259]">
+                              השלמות:
+                            </span>
+                            {suggestions.slice(0, 4).map((s) => (
+                              <button
+                                key={s}
+                                type="button"
+                                onClick={() => setSearchQuery(s)}
+                                className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-white border border-[#DED3C3] hover:border-[#B85038] text-[#231F1D] transition-colors"
+                              >
+                                {s}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        {searchResults.map((item) => (
                           <button
-                            key={s}
+                            key={item.id}
                             type="button"
-                            onClick={() => setSearchQuery(s)}
-                            className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-white border border-[#DED3C3] hover:border-[#B85038] text-[#231F1D] transition-colors"
+                            onClick={() => handleSelectResult(item)}
+                            className="w-full flex items-center gap-3 p-2.5 text-right hover:bg-[#FAF7F2] transition-colors"
                           >
-                            {s}
+                            <BookCover
+                              title={item.title}
+                              author={item.author}
+                              coverUrl={item.coverUrl}
+                              size="sm"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <p className="font-semibold text-sm text-[#231F1D] truncate">
+                                {item.title}
+                              </p>
+                              <p className="text-xs text-[#6C6259] truncate">
+                                {item.author || "מחבר לא צוין"}
+                              </p>
+                              <div className="flex items-center gap-1.5 flex-wrap mt-1">
+                                {item.source === "libby" ? (
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#285D4D] bg-[#285D4D]/10 px-2 py-0.5 rounded-full">
+                                    קיים בליבי בית אריאלה
+                                    {item.libbyAvailable ? " · זמין!" : ""}
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#6C6259] bg-[#F4EFE7] px-2 py-0.5 rounded-full">
+                                    {item.source === "steimatzky"
+                                      ? "קטלוג ספרים בעברית"
+                                      : "מאגר סימניה"}
+                                  </span>
+                                )}
+                                {item.genre && (
+                                  <span className="text-[10px] font-medium text-[#B85038] bg-[#B85038]/10 px-2 py-0.5 rounded-full">
+                                    {item.genre}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
                           </button>
                         ))}
                       </div>
                     )}
 
-                    {searchResults.map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => handleSelectResult(item)}
-                        className="w-full flex items-center gap-3 p-2.5 text-right hover:bg-[#FAF7F2] transition-colors"
-                      >
-                        <BookCover
-                          title={item.title}
-                          author={item.author}
-                          coverUrl={item.coverUrl}
-                          size="sm"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <p className="font-semibold text-sm text-[#231F1D] truncate">
-                            {item.title}
-                          </p>
-                          <p className="text-xs text-[#6C6259] truncate">
-                            {item.author || "מחבר לא צוין"}
-                          </p>
-                          <div className="flex items-center gap-1.5 flex-wrap mt-1">
-                            {item.source === "libby" ? (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#285D4D] bg-[#285D4D]/10 px-2 py-0.5 rounded-full">
-                                קיים בליבי בית אריאלה
-                                {item.libbyAvailable ? " · זמין!" : ""}
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#6C6259] bg-[#F4EFE7] px-2 py-0.5 rounded-full">
-                                {item.source === "steimatzky"
-                                  ? "קטלוג ספרים בעברית"
-                                  : "מאגר סימניה"}
-                              </span>
-                            )}
-                            {item.genre && (
-                              <span className="text-[10px] font-medium text-[#B85038] bg-[#B85038]/10 px-2 py-0.5 rounded-full">
-                                {item.genre}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                )}
+                  {showDropdown &&
+                    !searching &&
+                    searchQuery.trim().length >= 2 &&
+                    searchResults.length === 0 &&
+                    suggestions.length === 0 && (
+                      <p className="text-xs text-[#6C6259] px-1">
+                        לא נמצאו תוצאות אוטומטיות — אפשר פשוט להזין את הפרטים ידנית למטה.
+                      </p>
+                    )}
+                </div>
+              )}
 
-              {showDropdown &&
-                !searching &&
-                searchQuery.trim().length >= 2 &&
-                searchResults.length === 0 &&
-                suggestions.length === 0 && (
-                  <p className="text-xs text-[#6C6259] px-1">
-                    לא נמצאו תוצאות אוטומטיות — אפשר פשוט להזין את הפרטים ידנית למטה.
+              {/* Selected preview + Title & Author */}
+              <div className="flex gap-3.5 items-start bg-white p-3.5 rounded-2xl border border-[#EAE1D4]">
+                <BookCover
+                  title={title || "ספר חדש"}
+                  author={author}
+                  coverUrl={coverUrl}
+                  size="md"
+                />
+                <div className="flex-1 space-y-2.5 min-w-0">
+                  <div>
+                    <label className="text-xs font-medium text-[#6C6259] block mb-1">
+                      שם הספר *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      placeholder="למשל: שלוש קומות"
+                      className="w-full h-10 px-3 rounded-xl bg-[#FAF7F2] border border-[#E5DACB] focus:border-[#B85038] outline-none text-[16px] sm:text-sm font-medium"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-[#6C6259] block mb-1">
+                      סופר/ת
+                    </label>
+                    <input
+                      type="text"
+                      value={author}
+                      onChange={(e) => setAuthor(e.target.value)}
+                      placeholder="למשל: אשכול נבו"
+                      className="w-full h-10 px-3 rounded-xl bg-[#FAF7F2] border border-[#E5DACB] focus:border-[#B85038] outline-none text-[16px] sm:text-sm"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Genre Picker */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-sm font-medium text-[#231F1D] flex items-center gap-1.5">
+                    <Tag className="w-3.5 h-3.5 text-[#B85038]" />
+                    ז&apos;אנר
+                    {detectingMeta && (
+                      <span className="text-[11px] font-normal text-[#B85038] inline-flex items-center gap-1">
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                        משלים פרטים...
+                      </span>
+                    )}
+                  </label>
+                  {title.trim().length >= 2 && !detectingMeta && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void detectMetadataInBackground(
+                          title,
+                          author,
+                          false,
+                          true
+                        )
+                      }
+                      className="text-[11px] font-semibold text-[#B85038] hover:underline inline-flex items-center gap-1"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      השלם פרטים אוטומטית
+                    </button>
+                  )}
+                </div>
+
+                {metaNotice && (
+                  <p className="text-[11px] text-[#285D4D] bg-[#285D4D]/10 px-3 py-1.5 rounded-xl">
+                    {metaNotice}
                   </p>
                 )}
-            </div>
-          )}
 
-          {/* Selected preview + Title & Author */}
-          <div className="flex gap-3.5 items-start bg-white p-3.5 rounded-2xl border border-[#EAE1D4]">
-            <BookCover
-              title={title || "ספר חדש"}
-              author={author}
-              coverUrl={coverUrl}
-              size="md"
-            />
-            <div className="flex-1 space-y-2.5 min-w-0">
-              <div>
-                <label className="text-xs font-medium text-[#6C6259] block mb-1">
-                  שם הספר *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="למשל: שלוש קומות"
-                  className="w-full h-10 px-3 rounded-xl bg-[#FAF7F2] border border-[#E5DACB] focus:border-[#B85038] outline-none text-sm font-medium"
-                />
+                <div className="flex flex-wrap gap-1.5">
+                  {BOOK_GENRES.map((g) => {
+                    const active = genre === g;
+                    return (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => setGenre(active ? null : g)}
+                        className={`px-3 py-1.5 rounded-full text-xs font-medium transition-all ${
+                          active
+                            ? "bg-[#B85038] text-white shadow-xs"
+                            : "bg-white text-[#524942] border border-[#EAE1D4] hover:bg-[#F4EFE7]"
+                        }`}
+                      >
+                        {g}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-              <div>
-                <label className="text-xs font-medium text-[#6C6259] block mb-1">
-                  סופר/ת
-                </label>
-                <input
-                  type="text"
-                  value={author}
-                  onChange={(e) => setAuthor(e.target.value)}
-                  placeholder="למשל: אשכול נבו"
-                  className="w-full h-10 px-3 rounded-xl bg-[#FAF7F2] border border-[#E5DACB] focus:border-[#B85038] outline-none text-sm"
-                />
-              </div>
-            </div>
-          </div>
 
-          {/* Genre Picker (auto-filled or selectable) */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <label className="text-sm font-medium text-[#231F1D] flex items-center gap-1.5">
-                <Tag className="w-3.5 h-3.5 text-[#B85038]" />
-                ז&apos;אנר
-                {detectingMeta && (
-                  <span className="text-[11px] font-normal text-[#B85038] inline-flex items-center gap-1">
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                    משלים ז&apos;אנר, עמודים ו-Goodreads...
-                  </span>
-                )}
-              </label>
-              {title.trim().length >= 2 && !detectingMeta && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    void detectMetadataInBackground(title, author, false)
-                  }
-                  className="text-[11px] font-semibold text-[#B85038] hover:underline inline-flex items-center gap-1"
-                >
-                  <Sparkles className="w-3 h-3" />
-                  השלם פרטים אוטומטית
-                </button>
-              )}
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {BOOK_GENRES.map((g) => {
-                const active = genre === g;
-                return (
-                  <button
-                    key={g}
-                    type="button"
-                    onClick={() => setGenre(active ? null : g)}
-                    className={`px-3 py-1.5 rounded-full text-xs font-medium transition-all ${
-                      active
-                        ? "bg-[#B85038] text-white shadow-xs"
-                        : "bg-white text-[#524942] border border-[#EAE1D4] hover:bg-[#F4EFE7]"
-                    }`}
+              {/* Pages + Goodreads Preview Row */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="bg-white px-3.5 py-2.5 rounded-xl border border-[#EAE1D4] flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-[#6C6259] inline-flex items-center gap-1 shrink-0">
+                    <FileText className="w-3.5 h-3.5 text-[#9B8F82]" />
+                    עמודים
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10000}
+                    inputMode="numeric"
+                    value={pages}
+                    onChange={(e) => setPages(e.target.value)}
+                    placeholder="320"
+                    className="w-20 text-left text-[16px] sm:text-xs font-semibold bg-[#FAF7F2] px-2 py-1 rounded-lg border border-[#E5DACB] outline-none"
+                  />
+                </div>
+
+                {goodreadsPreviewUrl ? (
+                  <a
+                    href={goodreadsPreviewUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="bg-[#F4EFE7] hover:bg-[#EAE1D4] px-3.5 py-2.5 rounded-xl border border-[#E2D6C5] flex items-center justify-center gap-1.5 text-xs font-semibold text-[#5B442A] transition-colors"
                   >
-                    {g}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Pages + Goodreads Preview Row */}
-          <div className="grid grid-cols-2 gap-2.5">
-            <div className="bg-white px-3.5 py-2.5 rounded-xl border border-[#EAE1D4] flex items-center justify-between gap-2">
-              <label className="text-xs font-medium text-[#6C6259] inline-flex items-center gap-1 shrink-0">
-                <FileText className="w-3.5 h-3.5 text-[#9B8F82]" />
-                עמודים
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={10000}
-                inputMode="numeric"
-                value={pages}
-                onChange={(e) => setPages(e.target.value)}
-                placeholder="למשל 320"
-                className="w-20 text-left text-xs font-semibold bg-[#FAF7F2] px-2 py-1 rounded-lg border border-[#E5DACB] outline-none"
-              />
-            </div>
-
-            {goodreadsPreviewUrl ? (
-              <a
-                href={goodreadsPreviewUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="bg-[#F4EFE7] hover:bg-[#EAE1D4] px-3.5 py-2.5 rounded-xl border border-[#E2D6C5] flex items-center justify-center gap-1.5 text-xs font-semibold text-[#5B442A] transition-colors"
-              >
-                <span>Goodreads</span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            ) : (
-              <div className="bg-[#FAF7F2] px-3.5 py-2.5 rounded-xl border border-dashed border-[#E2D6C5] flex items-center justify-center text-[11px] text-[#9B8F82]">
-                קישור Goodreads
+                    <span>Goodreads</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                ) : (
+                  <div className="bg-[#FAF7F2] px-3.5 py-2.5 rounded-xl border border-dashed border-[#E2D6C5] flex items-center justify-center text-[11px] text-[#9B8F82]">
+                    קישור Goodreads
+                  </div>
+                )}
               </div>
-            )}
-          </div>
 
-          {/* Status */}
-          <div className="space-y-2">
-            <label className="text-sm font-medium text-[#231F1D]">סטטוס</label>
-            <div className="grid grid-cols-3 gap-2">
-              {STATUS_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => setStatus(opt.value)}
-                  className={`h-10 rounded-xl text-sm font-medium transition-all ${
-                    status === opt.value
-                      ? "bg-[#231F1D] text-white shadow-sm"
-                      : "bg-white text-[#524942] border border-[#EAE1D4] hover:bg-[#F4EFE7]"
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
+              {/* Optional Series Link Row */}
+              <div className="grid grid-cols-3 gap-2 bg-white p-3 rounded-xl border border-[#EAE1D4]">
+                <div className="col-span-2">
+                  <label className="text-[11px] font-medium text-[#6C6259] block mb-1">
+                    סדרה (אופציונלי)
+                  </label>
+                  <input
+                    type="text"
+                    value={seriesName}
+                    onChange={(e) => setSeriesName(e.target.value)}
+                    placeholder="למשל: עוזרת הבית"
+                    className="w-full h-9 px-2.5 rounded-lg bg-[#FAF7F2] border border-[#E5DACB] outline-none text-[16px] sm:text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-medium text-[#6C6259] block mb-1">
+                    ספר מס&apos;
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    inputMode="numeric"
+                    value={seriesOrder}
+                    onChange={(e) => setSeriesOrder(e.target.value)}
+                    placeholder="1"
+                    className="w-full h-9 px-2.5 rounded-lg bg-[#FAF7F2] border border-[#E5DACB] outline-none text-[16px] sm:text-xs text-center"
+                  />
+                </div>
+              </div>
 
-          {/* Rating 1-10 */}
-          {status !== "want_to_read" && (
-            <div className="bg-white p-3.5 rounded-2xl border border-[#EAE1D4]">
-              <RatingPicker value={rating} onChange={setRating} />
-            </div>
-          )}
+              {/* Status */}
+              <div className="space-y-2">
+                <label className="text-sm font-medium text-[#231F1D]">
+                  סטטוס
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {STATUS_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setStatus(opt.value)}
+                      className={`h-10 rounded-xl text-sm font-medium transition-all ${
+                        status === opt.value
+                          ? "bg-[#231F1D] text-white shadow-sm"
+                          : "bg-white text-[#524942] border border-[#EAE1D4] hover:bg-[#F4EFE7]"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-          {/* Source (e-vrit / Libby / Print) */}
-          <div className="space-y-2">
-            <label className="text-sm font-medium text-[#231F1D]">
-              איפה קראת / מתכנן/ת לקרוא?
-            </label>
-            <div className="grid grid-cols-4 gap-2">
-              {SOURCE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() =>
-                    setSource(source === opt.value ? null : opt.value)
-                  }
-                  className={`h-9 rounded-xl text-xs font-medium transition-all ${
-                    source === opt.value
-                      ? opt.value === "libby"
-                        ? "bg-[#285D4D] text-white"
-                        : opt.value === "evrit"
-                        ? "bg-[#2F4B8C] text-white"
-                        : "bg-[#B85038] text-white"
-                      : "bg-white text-[#524942] border border-[#EAE1D4]"
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Notes (helps AI personalize!) */}
-          <div className="space-y-1.5">
-            <label className="text-sm font-medium text-[#231F1D] flex items-center gap-1.5">
-              הערות אישיות
-              <span className="text-[11px] font-normal text-[#6C6259] inline-flex items-center gap-0.5">
-                <Sparkles className="w-3 h-3 text-[#D98A2B]" />
-                עוזר ל-AI לדייק המלצות
-              </span>
-            </label>
-            <textarea
-              rows={2}
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="מה אהבת או פחות התחברת? (למשל: דמויות נהדרות, סוף מפתיע, קצת איטי בהתחלה...)"
-              className="w-full p-3 rounded-xl bg-white border border-[#DED3C3] focus:border-[#B85038] outline-none text-sm resize-none"
-            />
-          </div>
-
-          {/* Finished date */}
-          {status === "read" && (
-            <div className="flex items-center justify-between bg-white px-3.5 py-2.5 rounded-xl border border-[#EAE1D4]">
-              <label className="text-xs font-medium text-[#6C6259]">
-                תאריך סיום קריאה (אופציונלי)
-              </label>
-              <input
-                type="date"
-                value={finishedAt}
-                onChange={(e) => setFinishedAt(e.target.value)}
-                className="text-xs bg-transparent text-[#231F1D] outline-none"
-              />
-            </div>
-          )}
-
-          {error && (
-            <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2">
-              {error}
-            </p>
-          )}
-
-          {/* Footer actions */}
-          <div className="flex items-center gap-2.5 pt-1 pb-2 safe-bottom">
-            <button
-              type="submit"
-              disabled={saving || deleting}
-              className="flex-1 h-12 rounded-2xl bg-[#B85038] hover:bg-[#973D28] text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-sm transition-colors disabled:opacity-60"
-            >
-              {saving ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Check className="w-4 h-4" />
+              {/* Rating 1-10 */}
+              {status !== "want_to_read" && (
+                <div className="bg-white p-3.5 rounded-2xl border border-[#EAE1D4]">
+                  <RatingPicker value={rating} onChange={setRating} />
+                </div>
               )}
-              {editingBook ? "שמירת שינויים" : "הוספה לספרייה"}
-            </button>
 
-            {editingBook && onDelete && (
+              {/* Source */}
+              <div className="space-y-2">
+                <label className="text-sm font-medium text-[#231F1D]">
+                  איפה קראת / מתכנן/ת לקרוא?
+                </label>
+                <div className="grid grid-cols-4 gap-2">
+                  {SOURCE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() =>
+                        setSource(source === opt.value ? null : opt.value)
+                      }
+                      className={`h-9 rounded-xl text-xs font-medium transition-all ${
+                        source === opt.value
+                          ? opt.value === "libby"
+                            ? "bg-[#285D4D] text-white"
+                            : opt.value === "evrit"
+                            ? "bg-[#2F4B8C] text-white"
+                            : "bg-[#B85038] text-white"
+                          : "bg-white text-[#524942] border border-[#EAE1D4]"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Notes */}
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium text-[#231F1D] flex items-center gap-1.5">
+                  הערות אישיות
+                  <span className="text-[11px] font-normal text-[#6C6259] inline-flex items-center gap-0.5">
+                    <Sparkles className="w-3 h-3 text-[#D98A2B]" />
+                    עוזר ל-AI לדייק המלצות
+                  </span>
+                </label>
+                <textarea
+                  rows={2}
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="מה אהבת או פחות התחברת? (למשל: דמויות נהדרות, סוף מפתיע, קצת איטי בהתחלה...)"
+                  className="w-full p-3 rounded-xl bg-white border border-[#DED3C3] focus:border-[#B85038] outline-none text-[16px] sm:text-sm resize-none"
+                />
+              </div>
+
+              {/* Finished date */}
+              {status === "read" && (
+                <div className="flex items-center justify-between bg-white px-3.5 py-2.5 rounded-xl border border-[#EAE1D4]">
+                  <label className="text-xs font-medium text-[#6C6259]">
+                    תאריך סיום קריאה (אופציונלי)
+                  </label>
+                  <input
+                    type="date"
+                    value={finishedAt}
+                    onChange={(e) => setFinishedAt(e.target.value)}
+                    className="text-[16px] sm:text-xs bg-transparent text-[#231F1D] outline-none"
+                  />
+                </div>
+              )}
+
+              {error && (
+                <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2">
+                  {error}
+                </p>
+              )}
+            </form>
+
+            {/* Sticky Bottom Footer (Single Mode) */}
+            <div className="shrink-0 bg-white border-t border-[#EAE1D4] px-5 py-3 safe-bottom flex items-center gap-2.5">
               <button
-                type="button"
-                onClick={handleDelete}
+                type="submit"
+                form="single-book-form"
                 disabled={saving || deleting}
-                aria-label="מחק ספר"
-                className="h-12 w-12 rounded-2xl bg-red-50 hover:bg-red-100 text-red-700 flex items-center justify-center border border-red-200 transition-colors disabled:opacity-60"
+                className="flex-1 h-12 rounded-2xl bg-[#B85038] hover:bg-[#973D28] text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-sm transition-colors disabled:opacity-60"
               >
-                {deleting ? (
+                {saving ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
-                  <Trash2 className="w-4 h-4" />
+                  <Check className="w-4 h-4" />
                 )}
+                {editingBook ? "שמירת שינויים" : "הוספה לספרייה"}
               </button>
-            )}
-          </div>
-        </form>
+
+              {editingBook && onDelete && (
+                <button
+                  type="button"
+                  onClick={handleDeleteClick}
+                  disabled={saving || deleting}
+                  aria-label="מחק ספר"
+                  className={`h-12 rounded-2xl font-semibold text-xs flex items-center justify-center gap-1.5 border transition-all disabled:opacity-60 ${
+                    confirmDelete
+                      ? "px-3.5 bg-red-600 text-white border-red-700"
+                      : "w-12 bg-red-50 hover:bg-red-100 text-red-700 border-red-200"
+                  }`}
+                >
+                  {deleting ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : confirmDelete ? (
+                    <span>בטוח?</span>
+                  ) : (
+                    <Trash2 className="w-4 h-4" />
+                  )}
+                </button>
+              )}
+            </div>
+          </>
+        ) : (
+          /* ============================================================
+             MODE 2: BOOK SERIES BATCH ADD
+             ============================================================ */
+          <>
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+              {/* Series Search Form */}
+              <form onSubmit={handleSearchSeries} className="space-y-2">
+                <label className="text-xs font-semibold text-[#6C6259] flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-[#B85038]" />
+                  חפש/י סדרת ספרים (למשל: טרילוגיית החוק הראשון, הארי פוטר, עוזרת הבית)
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={seriesQuery}
+                    onChange={(e) => setSeriesQuery(e.target.value)}
+                    placeholder="שם הסדרה בעברית..."
+                    className="flex-1 h-11 px-3.5 rounded-xl bg-white border border-[#DED3C3] focus:border-[#B85038] outline-none text-[16px] sm:text-sm"
+                  />
+                  <button
+                    type="submit"
+                    disabled={searchingSeries}
+                    className="h-11 px-4 rounded-xl bg-[#231F1D] hover:bg-[#3A3431] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-60"
+                  >
+                    {searchingSeries ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Search className="w-4 h-4" />
+                    )}
+                    חפש סדרה
+                  </button>
+                </div>
+              </form>
+
+              {searchingSeries && (
+                <div className="bg-white rounded-2xl p-6 border border-[#EAE1D4] text-center space-y-2">
+                  <Loader2 className="w-6 h-6 text-[#B85038] animate-spin mx-auto" />
+                  <p className="text-xs font-semibold text-[#231F1D]">
+                    מאתר את כל הספרים בסדרה לפי סדר הקריאה...
+                  </p>
+                  <p className="text-[11px] text-[#6C6259]">
+                    משלים שמות בעברית, עמודים, כריכות ו-Goodreads
+                  </p>
+                </div>
+              )}
+
+              {seriesError && (
+                <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl px-3.5 py-2.5">
+                  {seriesError}
+                </p>
+              )}
+
+              {/* Loaded Series List */}
+              {!searchingSeries && seriesItems.length > 0 && (
+                <div className="space-y-3.5">
+                  {/* Series Header & Bulk Controls */}
+                  <div className="bg-white rounded-2xl p-3.5 border border-[#EAE1D4] space-y-3">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[11px] text-[#6C6259] block mb-0.5">
+                          שם הסדרה
+                        </label>
+                        <input
+                          type="text"
+                          value={seriesDraftName}
+                          onChange={(e) => setSeriesDraftName(e.target.value)}
+                          className="w-full h-9 px-2.5 rounded-lg bg-[#FAF7F2] border border-[#E5DACB] text-[16px] sm:text-xs font-semibold outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] text-[#6C6259] block mb-0.5">
+                          סופר/ת
+                        </label>
+                        <input
+                          type="text"
+                          value={seriesDraftAuthor}
+                          onChange={(e) => setSeriesDraftAuthor(e.target.value)}
+                          className="w-full h-9 px-2.5 rounded-lg bg-[#FAF7F2] border border-[#E5DACB] text-[16px] sm:text-xs outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Bulk status quick buttons */}
+                    <div className="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-[#F4EFE7]">
+                      <span className="text-[11px] font-semibold text-[#6C6259]">
+                        נבחרו {selectedSeriesCount} מתוך {seriesItems.length}:
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => applyBulkSeriesStatus("read")}
+                          className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-[#FAF7F2] hover:bg-[#EFE7DA] text-[#231F1D] border border-[#E5DACB]"
+                        >
+                          הכל &ldquo;קראתי&rdquo;
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => applyBulkSeriesStatus("want_to_read")}
+                          className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-[#FAF7F2] hover:bg-[#EFE7DA] text-[#231F1D] border border-[#E5DACB]"
+                        >
+                          הכל &ldquo;רוצה לקרוא&rdquo;
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Individual Book Rows with Per-Book Status & Rating */}
+                  <div className="space-y-2">
+                    {seriesItems.map((item) => {
+                      const isRatingOpen = expandedRatingKey === item.key;
+                      return (
+                        <div
+                          key={item.key}
+                          className={`bg-white rounded-2xl p-3 border transition-all ${
+                            item.selected
+                              ? "border-[#D6C6B2]"
+                              : "border-[#EAE1D4] opacity-60"
+                          }`}
+                        >
+                          <div className="flex items-start gap-2.5">
+                            <input
+                              type="checkbox"
+                              checked={item.selected}
+                              onChange={(e) =>
+                                setSeriesItems((prev) =>
+                                  prev.map((x) =>
+                                    x.key === item.key
+                                      ? { ...x, selected: e.target.checked }
+                                      : x
+                                  )
+                                )
+                              }
+                              className="mt-1 w-4 h-4 accent-[#B85038] shrink-0"
+                            />
+
+                            <BookCover
+                              title={item.title || `ספר ${item.order}`}
+                              author={seriesDraftAuthor}
+                              coverUrl={item.coverUrl}
+                              size="xs"
+                            />
+
+                            <div className="flex-1 min-w-0 space-y-2">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-[#B85038]/12 text-[#B85038] shrink-0">
+                                  #{item.order}
+                                </span>
+                                <input
+                                  type="text"
+                                  value={item.title}
+                                  onChange={(e) =>
+                                    setSeriesItems((prev) =>
+                                      prev.map((x) =>
+                                        x.key === item.key
+                                          ? { ...x, title: e.target.value }
+                                          : x
+                                      )
+                                    )
+                                  }
+                                  placeholder="שם הכרך..."
+                                  className="flex-1 min-w-0 font-semibold text-[16px] sm:text-sm text-[#231F1D] bg-transparent border-b border-transparent focus:border-[#DED3C3] outline-none"
+                                />
+                              </div>
+
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {item.alreadyInLibrary && (
+                                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                    כבר בספרייה
+                                  </span>
+                                )}
+                                {item.pages && (
+                                  <span className="text-[10px] text-[#6C6259]">
+                                    {item.pages} עמ׳
+                                  </span>
+                                )}
+                              </div>
+
+                              {item.selected && (
+                                <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5">
+                                  {/* Per-book Status */}
+                                  <div className="inline-flex rounded-xl bg-[#FAF7F2] p-0.5 border border-[#EAE1D4]">
+                                    {STATUS_OPTIONS.map((opt) => (
+                                      <button
+                                        key={opt.value}
+                                        type="button"
+                                        onClick={() =>
+                                          setSeriesItems((prev) =>
+                                            prev.map((x) =>
+                                              x.key === item.key
+                                                ? {
+                                                    ...x,
+                                                    status: opt.value,
+                                                    rating:
+                                                      opt.value ===
+                                                      "want_to_read"
+                                                        ? null
+                                                        : x.rating,
+                                                  }
+                                                : x
+                                            )
+                                          )
+                                        }
+                                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors ${
+                                          item.status === opt.value
+                                            ? "bg-[#231F1D] text-white"
+                                            : "text-[#6C6259]"
+                                        }`}
+                                      >
+                                        {opt.short}
+                                      </button>
+                                    ))}
+                                  </div>
+
+                                  {/* Per-book Rating Pill (expands inline compact picker) */}
+                                  {item.status !== "want_to_read" && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedRatingKey(
+                                          isRatingOpen ? null : item.key
+                                        )
+                                      }
+                                      className={`px-2.5 py-1 rounded-xl text-xs font-bold inline-flex items-center gap-1 border transition-colors ${
+                                        item.rating !== null
+                                          ? "bg-[#D98A2B]/15 text-[#9A5D12] border-[#D98A2B]/30"
+                                          : "bg-[#FAF7F2] text-[#524942] border-[#DED3C3]"
+                                      }`}
+                                    >
+                                      <Star className="w-3.5 h-3.5 fill-current" />
+                                      {item.rating !== null
+                                        ? `${item.rating}/10`
+                                        : "דרג 1–10"}
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+
+                              {/* Inline Compact Rating Picker */}
+                              {item.selected &&
+                                isRatingOpen &&
+                                item.status !== "want_to_read" && (
+                                  <RatingPicker
+                                    compact
+                                    value={item.rating}
+                                    onChange={(val) => {
+                                      setSeriesItems((prev) =>
+                                        prev.map((x) =>
+                                          x.key === item.key
+                                            ? { ...x, rating: val }
+                                            : x
+                                        )
+                                      );
+                                      setExpandedRatingKey(null);
+                                    }}
+                                  />
+                                )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleAddManualSeriesVolume}
+                    className="w-full h-10 rounded-xl bg-white hover:bg-[#F4EFE7] border border-dashed border-[#DED3C3] text-xs font-semibold text-[#524942] inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    הוסף כרך נוסף ידנית
+                  </button>
+                </div>
+              )}
+
+              {/* Friendly initial prompt when no series searched yet */}
+              {!searchingSeries && seriesItems.length === 0 && !seriesError && (
+                <div className="bg-white rounded-2xl p-5 border border-[#EAE1D4] text-center space-y-3">
+                  <Layers className="w-8 h-8 text-[#B85038] mx-auto opacity-85" />
+                  <p className="text-xs text-[#6C6259] leading-relaxed">
+                    חפש/י סדרה כדי להוסיף את כל הספרים שלה בבת אחת, ולסמן בנפרד
+                    לכל כרך אם קראת, קורא/ת עכשיו או רוצה לקרוא — כולל ציון אישי
+                    לכל ספר.
+                  </p>
+                  <div className="flex flex-wrap justify-center gap-1.5">
+                    {["טרילוגיית החוק הראשון", "הארי פוטר", "עוזרת הבית"].map(
+                      (ex) => (
+                        <button
+                          key={ex}
+                          type="button"
+                          onClick={() => setSeriesQuery(ex)}
+                          className="text-[11px] font-medium px-3 py-1.5 rounded-full bg-[#FAF7F2] hover:bg-[#F1E9DD] border border-[#E5DACB] text-[#231F1D]"
+                        >
+                          {ex}
+                        </button>
+                      )
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Sticky Bottom Footer (Series Mode) */}
+            <div className="shrink-0 bg-white border-t border-[#EAE1D4] px-5 py-3 safe-bottom">
+              <button
+                type="button"
+                disabled={saving || selectedSeriesCount === 0}
+                onClick={handleSubmitSeries}
+                className="w-full h-12 rounded-2xl bg-[#B85038] hover:bg-[#973D28] text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-sm transition-colors disabled:opacity-50"
+              >
+                {saving ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Check className="w-4 h-4" />
+                )}
+                {selectedSeriesCount > 0
+                  ? `הוסף ${selectedSeriesCount} ספרים לספרייה`
+                  : "בחר/י ספרים מהסדרה להוספה"}
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

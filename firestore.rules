@@ -67,6 +67,8 @@ rules_version = '2';
 //   - pages: int | null (optional/nullable, integer 1..10000) - total page count
 //   - englishTitle: string | null (optional/nullable, <= 250 chars) - English book title
 //   - englishAuthor: string | null (optional/nullable, <= 200 chars) - English book author
+//   - seriesName: string | null (optional/nullable, <= 150 chars) - book series name
+//   - seriesOrder: int | null (optional/nullable, integer 1..100) - book number within the series
 //   - createdAt: timestamp (required, immutable on update)
 //   - updatedAt: timestamp (required)
 //
@@ -224,6 +226,7 @@ service cloud.firestore {
                'title', 'author', 'coverUrl', 'rating', 'status',
                'notes', 'genre', 'source', 'libbyId', 'finishedAt',
                'pages', 'englishTitle', 'englishAuthor',
+               'seriesName', 'seriesOrder',
                'createdAt', 'updatedAt'
              ]) &&
              hasRequiredFields(['title', 'author', 'status', 'notes', 'createdAt', 'updatedAt']) &&
@@ -247,6 +250,10 @@ service cloud.firestore {
               (data.pages is int && data.pages >= 1 && data.pages <= 10000)) &&
              isValidOptionalNullableString(data, 'englishTitle', 250) &&
              isValidOptionalNullableString(data, 'englishAuthor', 200) &&
+             isValidOptionalNullableString(data, 'seriesName', 150) &&
+             (!('seriesOrder' in data) ||
+              data.seriesOrder == null ||
+              (data.seriesOrder is int && data.seriesOrder >= 1 && data.seriesOrder <= 100)) &&
              data.createdAt is timestamp &&
              data.updatedAt is timestamp;
     }

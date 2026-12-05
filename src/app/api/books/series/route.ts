@@ -1,0 +1,236 @@
+import { NextRequest, NextResponse } from "next/server";
+import { GoogleGenAI, Type } from "@google/genai";
+import {
+  mapGenreTextToCanonical,
+  normalizeHebrew,
+  searchLibbyTelAviv,
+  searchSteimatzkyHebrew,
+  scoreSearchRelevance,
+} from "@/lib/catalogs";
+import { generateWithFallback } from "@/lib/gemini";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import {
+  BOOK_GENRES,
+  type SeriesBookCandidate,
+  type SeriesSearchResponse,
+} from "@/types/book";
+
+export const maxDuration = 30;
+
+const seriesCache = new Map<
+  string,
+  { data: SeriesSearchResponse; expiresAt: number }
+>();
+const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+export async function GET(request: NextRequest) {
+  const q = request.nextUrl.searchParams.get("q")?.trim().slice(0, 120) || "";
+  if (q.length < 2) {
+    return NextResponse.json(
+      { error: "יש להזין שם סדרה לחיפוש." },
+      { status: 400, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  const cacheKey = normalizeHebrew(q);
+  const now = Date.now();
+  const cached = seriesCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return NextResponse.json(cached.data, {
+      headers: {
+        "Cache-Control": "public, s-maxage=86400, stale-while-revalidate=604800",
+      },
+    });
+  }
+
+  const ip = getClientIp(request);
+  const rate = checkRateLimit(`series:${ip}`, 20, 10 * 60 * 1000);
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { error: "בוצעו יותר מדי חיפושי סדרות. נסה/י שוב בעוד כמה דקות." },
+      {
+        status: 429,
+        headers: {
+          "Cache-Control": "no-store",
+          "Retry-After": String(rate.retryAfterSec),
+        },
+      }
+    );
+  }
+
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    return NextResponse.json(
+      { error: "שירות ה-AI אינו מוגדר כרגע." },
+      { status: 503, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
+  try {
+    const ai = new GoogleGenAI({ apiKey });
+    const prompt = `המשתמש/ת חיפש/ה סדרת ספרים בעברית: "${q}".
+החזר את כל ספרי הסדרה המרכזיים שיצאו לאור בעברית, מסודרים בדיוק לפי סדר הקריאה (1, 2, 3...).
+השתמש בשמות הספרים הרשמיים בעברית כפי שיצאו בישראל (למשל בטרילוגיית החוק הראשון של ג'ו אברקרומבי: "הלהב עצמו" / "לפני שיתלו אותם" / "טיעון המלכים האחרון"; בסדרת עוזרת הבית של פרידה מקפדן: "עוזרת הבית", "הסוד של עוזרת הבית", "עוזרת הבית צופה").
+
+כללי פלט:
+- seriesName: שם הסדרה הרשמי בעברית
+- author: שם הסופר/ת בעברית
+- genre: בחר בדיוק אחד מתוך: ${BOOK_GENRES.join(" | ")}
+- books: מערך מסודר של עד 15 ספרים מרכזיים בסדרה:
+  - order: מספר הכרך (1, 2, 3...)
+  - title: שם הספר הרשמי בעברית
+  - pages: מספר עמודים משוער במהדורה העברית (שלם)
+  - englishTitle: השם הרשמי באנגלית (או "" אם ספר ישראלי שלא תורגם)
+  - englishAuthor: שם הסופר/ת באנגלית (או "" אם לא רלוונטי)`;
+
+    const { result: genRes } = await generateWithFallback(
+      ai,
+      (model) =>
+        ai.models.generateContent({
+          model,
+          contents: prompt,
+          config: {
+            temperature: 0.1,
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                seriesName: { type: Type.STRING },
+                author: { type: Type.STRING },
+                genre: { type: Type.STRING },
+                books: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      order: { type: Type.INTEGER },
+                      title: { type: Type.STRING },
+                      pages: { type: Type.INTEGER },
+                      englishTitle: { type: Type.STRING },
+                      englishAuthor: { type: Type.STRING },
+                    },
+                    required: [
+                      "order",
+                      "title",
+                      "pages",
+                      "englishTitle",
+                      "englishAuthor",
+                    ],
+                  },
+                },
+              },
+              required: ["seriesName", "author", "genre", "books"],
+            },
+          },
+        }),
+      ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite"]
+    );
+
+    const rawText = (genRes.text || "{}").trim();
+    const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+    const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : "{}") as {
+      seriesName?: string;
+      author?: string;
+      genre?: string;
+      books?: Array<{
+        order?: number;
+        title?: string;
+        pages?: number;
+        englishTitle?: string;
+        englishAuthor?: string;
+      }>;
+    };
+
+    const seriesName = parsed.seriesName?.trim().slice(0, 150) || q;
+    const author = parsed.author?.trim().slice(0, 200) || "";
+    const genre = mapGenreTextToCanonical(parsed.genre);
+
+    const rawBooks = (parsed.books || [])
+      .filter((b) => Boolean(b?.title?.trim()))
+      .slice(0, 15)
+      .sort((a, b) => (a.order || 999) - (b.order || 999));
+
+    if (rawBooks.length === 0) {
+      return NextResponse.json(
+        { error: "לא הצלחנו למצוא ספרים עבור הסדרה הזו. אפשר לנסות שם מדויק יותר." },
+        { status: 404, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+
+    // Best-effort parallel cover & Libby ID enrichment (capped at first 8 books for speed)
+    const enrichedBooks: SeriesBookCandidate[] = await Promise.all(
+      rawBooks.map(async (b, idx) => {
+        const cleanTitle = b.title!.trim().slice(0, 250);
+        let coverUrl: string | null = null;
+        let libbyId: string | null = null;
+
+        if (idx < 8) {
+          try {
+            const [libbyHits, steiHits] = await Promise.all([
+              searchLibbyTelAviv(cleanTitle, 3),
+              searchSteimatzkyHebrew(cleanTitle, 3),
+            ]);
+            const bestLibby = libbyHits.find(
+              (h) => scoreSearchRelevance(cleanTitle, h.title, h.author) >= 55
+            );
+            const bestStei = steiHits.find(
+              (h) => scoreSearchRelevance(cleanTitle, h.title, h.author) >= 55
+            );
+            libbyId = bestLibby?.libbyId || null;
+            coverUrl = bestLibby?.coverUrl || bestStei?.coverUrl || null;
+          } catch {
+            // Cover enrichment is purely best-effort
+          }
+        }
+
+        const order =
+          typeof b.order === "number" && b.order >= 1 && b.order <= 100
+            ? Math.round(b.order)
+            : idx + 1;
+
+        const pages =
+          typeof b.pages === "number" && b.pages >= 10 && b.pages <= 10000
+            ? Math.round(b.pages)
+            : null;
+
+        return {
+          order,
+          title: cleanTitle,
+          pages,
+          englishTitle: b.englishTitle?.trim().slice(0, 250) || null,
+          englishAuthor: b.englishAuthor?.trim().slice(0, 200) || null,
+          coverUrl,
+          libbyId,
+        };
+      })
+    );
+
+    const responseData: SeriesSearchResponse = {
+      seriesName,
+      author,
+      genre,
+      books: enrichedBooks,
+    };
+
+    if (seriesCache.size > 200) {
+      const firstKey = seriesCache.keys().next().value;
+      if (firstKey) seriesCache.delete(firstKey);
+    }
+    seriesCache.set(cacheKey, {
+      data: responseData,
+      expiresAt: now + CACHE_TTL_MS,
+    });
+
+    return NextResponse.json(responseData, {
+      headers: {
+        "Cache-Control": "public, s-maxage=86400, stale-while-revalidate=604800",
+      },
+    });
+  } catch (err) {
+    console.error("Series lookup error:", err);
+    return NextResponse.json(
+      { error: "לא הצלחנו לטעון את הסדרה כרגע. נסה/י שוב בעוד רגע." },
+      { status: 500, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+}

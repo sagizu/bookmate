@@ -7,6 +7,7 @@ import {
   searchSimaniaHebrew,
   searchSteimatzkyHebrew,
 } from "@/lib/catalogs";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import type { SearchBookResult } from "@/types/book";
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
@@ -35,6 +36,21 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  const ip = getClientIp(request);
+  const rate = checkRateLimit(`search:${ip}`, 60, 60 * 1000);
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { results: [], suggestions: [] },
+      {
+        status: 429,
+        headers: {
+          "Cache-Control": "no-store",
+          "Retry-After": String(rate.retryAfterSec),
+        },
+      }
+    );
+  }
+
   const [libbyRes, steimatzkyRes, simaniaRes, suggestions] = await Promise.all([
     searchLibbyTelAviv(q, 8),
     searchSteimatzkyHebrew(q, 8),
@@ -49,8 +65,6 @@ export async function GET(request: NextRequest) {
   ];
   let results = mergeAndRankSearchResults(q, candidates, 8);
 
-  // True prefix autocomplete fallback: if the user typed a partial prefix (e.g. "סיפור מצ")
-  // and initial search yielded < 2 matches, expand using the top Hebrew completion suggestion ("סיפור מצחיק")!
   if (results.length < 2 && suggestions.length > 0) {
     const topSuggestion = suggestions[0];
     if (normalizeHebrew(topSuggestion) !== cacheKey) {
@@ -67,22 +81,30 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  if (searchCache.size > 200) {
-    const firstKey = searchCache.keys().next().value;
-    if (firstKey) searchCache.delete(firstKey);
+  // Only cache non-empty responses so transient upstream timeouts never poison the cache!
+  if (results.length > 0 || suggestions.length > 0) {
+    if (searchCache.size > 200) {
+      const firstKey = searchCache.keys().next().value;
+      if (firstKey) searchCache.delete(firstKey);
+    }
+    searchCache.set(cacheKey, {
+      results,
+      suggestions,
+      expiresAt: now + CACHE_TTL_MS,
+    });
+
+    return NextResponse.json(
+      { results, suggestions },
+      {
+        headers: {
+          "Cache-Control": "public, s-maxage=600, stale-while-revalidate=3600",
+        },
+      }
+    );
   }
-  searchCache.set(cacheKey, {
-    results,
-    suggestions,
-    expiresAt: now + CACHE_TTL_MS,
-  });
 
   return NextResponse.json(
-    { results, suggestions },
-    {
-      headers: {
-        "Cache-Control": "public, s-maxage=600, stale-while-revalidate=3600",
-      },
-    }
+    { results: [], suggestions: [] },
+    { headers: { "Cache-Control": "no-store" } }
   );
 }

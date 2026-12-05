@@ -7,6 +7,7 @@ import {
   normalizeHebrew,
   verifyLibbyBook,
 } from "@/lib/catalogs";
+import { parseNumberedHebrewTitle } from "@/lib/book-urls";
 import {
   BOOK_GENRES,
   type EvritAvailability,
@@ -17,6 +18,8 @@ export interface LibraryBookInput {
   title: string;
   author: string;
   genre?: string | null;
+  seriesName?: string | null;
+  seriesOrder?: number | null;
   rating: number | null;
   status: "read" | "reading" | "want_to_read";
   notes?: string;
@@ -35,29 +38,32 @@ interface RawCandidate {
   author: string;
   englishTitle?: string;
   englishAuthor?: string;
+  seriesName?: string;
+  seriesOrder?: number;
   genre: string;
   shortSynopsis: string;
   reason: string;
   basedOn: string[];
 }
 
-function getModelCandidates(): string[] {
+export function getModelCandidates(customOrder?: string[]): string[] {
   const configured = process.env.GEMINI_MODEL?.trim();
-  const defaults = [
+  const base = customOrder || [
     configured,
     "gemini-3.5-flash",
     "gemini-3-flash-preview",
-    "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
-  ].filter((m): m is string => Boolean(m));
-  return [...new Set(defaults)];
+    "gemini-3.8-flash",
+  ];
+  return [...new Set(base.filter((m): m is string => Boolean(m)))];
 }
 
-async function generateWithFallback<T>(
+export async function generateWithFallback<T>(
   ai: GoogleGenAI,
-  runner: (model: string) => Promise<T>
+  runner: (model: string) => Promise<T>,
+  customOrder?: string[]
 ): Promise<{ result: T; modelUsed: string }> {
-  const models = getModelCandidates();
+  const models = getModelCandidates(customOrder);
   let lastError: unknown = null;
 
   for (const model of models) {
@@ -67,7 +73,6 @@ async function generateWithFallback<T>(
     } catch (err) {
       lastError = err;
       const msg = err instanceof Error ? err.message : String(err);
-      // Only fall back on model-not-found / unsupported / quota / overload errors
       const retryable =
         msg.includes("404") ||
         msg.includes("not found") ||
@@ -76,6 +81,8 @@ async function generateWithFallback<T>(
         msg.includes("RESOURCE_EXHAUSTED") ||
         msg.includes("503") ||
         msg.includes("UNAVAILABLE") ||
+        msg.includes("timeout") ||
+        msg.includes("aborted") ||
         msg.includes("unsupported");
       if (!retryable) {
         throw err;
@@ -94,14 +101,100 @@ function formatBooksSection(
 ): string {
   if (books.length === 0) return "";
   const lines = books.map((b) => {
+    const seriesPart = b.seriesName
+      ? ` [סדרה: ${b.seriesName}${b.seriesOrder ? ` #${b.seriesOrder}` : ""}]`
+      : "";
     const genrePart = b.genre?.trim() ? ` (${b.genre.trim()})` : "";
     const ratingPart = b.rating ? ` [ציון: ${b.rating}/10]` : "";
     const notePart = b.notes?.trim()
-      ? ` — הערה: "${b.notes.trim().slice(0, 140)}"`
+      ? ` — הערה: "${b.notes.trim().slice(0, 220)}"`
       : "";
-    return `- "${b.title}" מאת ${b.author || "לא צוין"}${genrePart}${ratingPart}${notePart}`;
+    return `- "${b.title}" מאת ${b.author || "לא צוין"}${seriesPart}${genrePart}${ratingPart}${notePart}`;
   });
   return `### ${label}:\n${lines.join("\n")}\n`;
+}
+
+export interface SeriesContextSummary {
+  openLovedSeriesLines: string[];
+  blockedSeriesNames: Set<string>;
+  readSeriesOrders: Map<string, Set<number>>;
+}
+
+/**
+ * Deterministic series analysis for series-aware recommendations.
+ */
+export function buildSeriesContext(books: LibraryBookInput[]): SeriesContextSummary {
+  const bySeries = new Map<
+    string,
+    { displayName: string; author: string; books: LibraryBookInput[] }
+  >();
+  const readSeriesOrders = new Map<string, Set<number>>();
+
+  for (const b of books) {
+    if (!b.seriesName?.trim()) continue;
+    const normS = normalizeHebrew(b.seriesName);
+    if (!normS) continue;
+    const entry = bySeries.get(normS) || {
+      displayName: b.seriesName.trim(),
+      author: b.author.trim(),
+      books: [],
+    };
+    entry.books.push(b);
+    bySeries.set(normS, entry);
+
+    if (
+      (b.status === "read" || b.status === "reading") &&
+      typeof b.seriesOrder === "number" &&
+      b.seriesOrder >= 1
+    ) {
+      const set = readSeriesOrders.get(normS) || new Set<number>();
+      set.add(b.seriesOrder);
+      readSeriesOrders.set(normS, set);
+    }
+  }
+
+  const openLovedSeriesLines: string[] = [];
+  const blockedSeriesNames = new Set<string>();
+
+  for (const [normS, info] of bySeries.entries()) {
+    const readInSeries = info.books.filter((b) => b.status === "read");
+    const hasDisliked = readInSeries.some(
+      (b) => b.rating !== null && b.rating <= 5
+    );
+    if (hasDisliked) {
+      blockedSeriesNames.add(normS);
+      continue;
+    }
+
+    const ratings = readInSeries
+      .map((b) => b.rating)
+      .filter((r): r is number => typeof r === "number");
+    const maxRating = ratings.length > 0 ? Math.max(...ratings) : 0;
+    const avgRating =
+      ratings.length > 0
+        ? ratings.reduce((a, c) => a + c, 0) / ratings.length
+        : 0;
+
+    if (maxRating >= 9 || avgRating >= 8.5) {
+      const readOrders = readInSeries
+        .map((b) => b.seriesOrder)
+        .filter((o): o is number => typeof o === "number" && o >= 1);
+      if (readOrders.length > 0) {
+        const maxReadOrder = Math.max(...readOrders);
+        const nextOrder = maxReadOrder + 1;
+        const alreadyHaveNext = info.books.some(
+          (b) => b.seriesOrder === nextOrder
+        );
+        if (!alreadyHaveNext) {
+          openLovedSeriesLines.push(
+            `- סדרת "${info.displayName}" (${info.author || "לא צוין"}): נקרא עד #${maxReadOrder} [ציון ממוצע ${avgRating.toFixed(1)}/10] ← הספר הבא להמשך הוא #${nextOrder} בלבד.`
+          );
+        }
+      }
+    }
+  }
+
+  return { openLovedSeriesLines, blockedSeriesNames, readSeriesOrders };
 }
 
 /**
@@ -141,7 +234,6 @@ ${listText}
       },
     });
 
-    // Extract real verified e-vrit product URLs from grounding chunks
     const groundingChunks =
       response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
     const evritProductChunks = groundingChunks
@@ -151,7 +243,6 @@ ${listText}
       }))
       .filter((c) => c.uri.includes("e-vrit.co.il/product/"));
 
-    // Parse model JSON response
     const rawText = (response.text || "").trim();
     const jsonMatch = rawText.match(/\[[\s\S]*\]/);
     if (jsonMatch) {
@@ -164,12 +255,14 @@ ${listText}
         const norm = normalizeHebrew(item.title);
         const existing = resultMap.get(norm);
         if (existing && item.foundOnEvrit) {
-          // Try to find a matching direct e-vrit product URL from grounding chunks
           const matchedChunk = evritProductChunks.find((ch) => {
             const normChunkTitle = normalizeHebrew(ch.title);
             return (
               normChunkTitle.includes(norm) ||
-              norm.split(" ").filter((w) => w.length > 2).every((w) => normChunkTitle.includes(w))
+              norm
+                .split(" ")
+                .filter((w) => w.length > 2)
+                .every((w) => normChunkTitle.includes(w))
             );
           });
           resultMap.set(norm, {
@@ -180,27 +273,8 @@ ${listText}
         }
       }
     }
-
-    // Also mark verified if a grounding chunk directly matches a candidate title
-    for (const c of candidates) {
-      const norm = normalizeHebrew(c.title);
-      const current = resultMap.get(norm);
-      if (current && !current.directUrl) {
-        const matchedChunk = evritProductChunks.find((ch) => {
-          const normChunkTitle = normalizeHebrew(ch.title);
-          return normChunkTitle.includes(norm);
-        });
-        if (matchedChunk) {
-          resultMap.set(norm, {
-            verified: true,
-            directUrl: matchedChunk.uri,
-            searchUrl: current.searchUrl,
-          });
-        }
-      }
-    }
   } catch {
-    // Graceful fallback: keep default e-vrit search URLs if grounding fails or is rate-limited
+    // Graceful fallback
   }
 
   return resultMap;
@@ -218,12 +292,32 @@ export async function generateRecommendations(
 
   const readBooks = input.books.filter((b) => b.status === "read");
   const loved = readBooks.filter((b) => (b.rating ?? 0) >= 9);
-  const liked = readBooks.filter((b) => (b.rating ?? 0) >= 7 && (b.rating ?? 0) <= 8);
+  const liked = readBooks.filter(
+    (b) => (b.rating ?? 0) >= 7 && (b.rating ?? 0) <= 8
+  );
   const neutral = readBooks.filter((b) => (b.rating ?? 0) === 6);
   const disliked = readBooks.filter((b) => b.rating !== null && b.rating <= 5);
   const unratedRead = readBooks.filter((b) => b.rating === null);
   const currentlyReading = input.books.filter((b) => b.status === "reading");
   const wantToRead = input.books.filter((b) => b.status === "want_to_read");
+
+  // Synthesize high-signal taste summary (favorite genres + disliked authors)
+  const favGenres = [
+    ...new Set(
+      [...loved, ...liked]
+        .map((b) => b.genre?.trim())
+        .filter((g): g is string => Boolean(g))
+    ),
+  ];
+  const avoidedAuthors = [
+    ...new Set(
+      disliked
+        .map((b) => b.author.trim())
+        .filter((a) => Boolean(a))
+    ),
+  ];
+
+  const seriesCtx = buildSeriesContext(input.books);
 
   const excludeTitles = [
     ...input.books.map((b) => `${b.title} (${b.author})`),
@@ -231,6 +325,15 @@ export async function generateRecommendations(
   ];
 
   const tasteProfile = [
+    favGenres.length > 0
+      ? `### ז'אנרים מועדפים (מציונים 7-10): ${favGenres.join(", ")}\n`
+      : "",
+    avoidedAuthors.length > 0
+      ? `### סופרים להימנע מהם (דורגו 1-5): ${avoidedAuthors.join(", ")}\n`
+      : "",
+    seriesCtx.openLovedSeriesLines.length > 0
+      ? `### סדרות אהובות פתוחות להמשך ישיר (שלב 1-2 לכל היותר אם מתאים למצב הרוח ויצא בעברית):\n${seriesCtx.openLovedSeriesLines.join("\n")}\n`
+      : "",
     formatBooksSection("אהב/ה מאוד (ציון 9-10 — ספרי מופת אישיים)", loved),
     formatBooksSection("אהב/ה (ציון 7-8)", liked),
     formatBooksSection("אהב/ה במידה בינונית (ציון 6)", neutral),
@@ -244,21 +347,22 @@ export async function generateRecommendations(
 
   const hasLibrary = input.books.length > 0;
 
-  const systemPrompt = `אתה מומחה ספרות עברית ומתורגמת בישראל, שמכיר לעומק את הקטלוג של אפליקציית "עברית" (e-vrit.co.il) ושל "ליבי" (הספרייה הדיגיטלית הישראלית / בית אריאלה).
+  const systemPrompt = `אתה אוצר ספרות מומחה ("תולעת ספרים") לשוק הספרים העברי בישראל, שמכיר לעומק את הקטלוג של אפליקציית "עברית" (e-vrit.co.il) ושל "ליבי" (הספרייה הדיגיטלית הישראלית / בית אריאלה).
 המטרה שלך: להמליץ למשתמש/ת על 9 ספרים אמיתיים שפורסמו **בעברית בישראל** (מקור או תרגום מוכר ורשמי לעברית) ומתאימים במדויק לטעם האישי.
 
 כללי ברזל:
-1. אך ורק ספרים אמיתיים שיצאו לאור בעברית בישראל (ספרים שמוכרים וזמינים לרוב ב"עברית" ובספרייה הדיגיטלית הישראלית/ליבי). לעולם אל תמציא שמות תרגום בעברית לספר שלא תורגם רשמית.
-2. אסור להמליץ על שום ספר שמופיע ברשימת החסימה (ספרים שכבר נקראו, בקריאה, ברשימת הקריאה או שסומנו "לא מעניין").
-3. תן גיוון — לא להמליץ על אותו סופר יותר מפעם אחת.
-4. לכל ספר, כתוב נימוק אישי מדויק בעברית (2 משפטים, בניסוח ניטרלי מגדרית שמתאים גם לגבר וגם לאישה) שמסביר למה הספר מתאים תוך התייחסות ישירה לספרים שדורגו גבוה.
-5. כתוב את שם הספר ושם המחבר בעברית מדויקת בדיוק כפי שהספר מופיע בחנויות הספרים בישראל (בלי להוסיף שם באנגלית בסוגריים).
-6. בחר את שדה genre מתוך הרשימה הבאה בלבד: ${BOOK_GENRES.join(" | ")}.`;
+1. אך ורק ספרים אמיתיים שיצאו לאור בעברית בישראל. לעולם אל תמציא שמות תרגום בעברית לספר שלא תורגם רשמית.
+2. אסור להמליץ על שום ספר שמופיע ברשימת החסימה (כולל שמות עם/בלי מספר כרך כמו "עוזרת הבית" / "עוזרת הבית 1"), ואסור להמליץ על סופרים או סדרות שקיבלו ציון 1-5.
+3. חוקי סדרות (חובה!): לעולם אל תמליץ על ספר #2 ומעלה בסדרה אלא אם הספר הקודם בסדרה (N-1) כבר נקרא. בסדרה חדשה שהקורא/ת טרם התחיל/ה — מותר להמליץ אך ורק על ספר #1.
+4. גיוון ואנטי-קלישאות: לכל היותר ספר אחד מכל סופר/ת. מתוך 9 ההמלצות, שלב 3-4 ספרים מוכרים ואהובים + 3-4 פנינים ספרותיות פחות נדושות (לא רק אותה רשימת BookTok שחוקה) + 2-3 ספרי מקור ישראלי איכותיים (ואם נבחר "מקור ישראלי" — כל 9 הספרים חייבים להיכתב במקור בעברית ע"י סופרים ישראלים).
+5. נתח לעומק את ההערות האישיות — הן משקפות בדיוק מה הקורא/ת אוהב/ת או דוחה (קצב, סגנון, סופים, רגישויות).
+6. לכל ספר, כתוב נימוק אישי מדויק בעברית (2 משפטים, בניסוח ניטרלי מגדרית שמתאים גם לגבר וגם לאישה) שמסביר למה הספר מתאים תוך התייחסות ישירה לספרים שדורגו גבוה.
+7. כתוב את שם הספר ושם המחבר בעברית מדויקת (בלי להוסיף שם באנגלית בסוגריים). בחר את genre אך ורק מתוך: ${BOOK_GENRES.join(" | ")}.`;
 
   const userPrompt = `${
     hasLibrary
       ? `הנה פרופיל הקריאה האישי:\n${tasteProfile}`
-      : "הספרייה עדיין ריקה, אז המלץ על 9 ספרים מעולים, אהובים ומוערכים בעברית שמתאימים בדיוק לסגנון המבוקש."
+      : "הספרייה עדיין ריקה, אז המלץ על 9 ספרים מעולים, אהובים ומגוונים בעברית שמתאימים בדיוק לסגנון המבוקש."
   }
 
 ### הסגנון / מצב הרוח המבוקש עכשיו:
@@ -268,7 +372,7 @@ ${input.customNote?.trim() ? `- בקשה נוספת: "${input.customNote.trim()}
 ### רשימת חסימה (אסור להמליץ על אף אחד מהספרים הבאים):
 ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "אין עדיין"}
 
-המלץ על 9 ספרים מעולים בעברית בלבד.`;
+המלץ על 9 ספרים מעולים בעברית בלבד, מדורגים מההתאמה הגבוהה ביותר (#1) ומטה.`;
 
   const { result: genRes, modelUsed } = await generateWithFallback(ai, (model) =>
     ai.models.generateContent({
@@ -288,11 +392,19 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
               englishTitle: {
                 type: Type.STRING,
                 description:
-                  "השם הרשמי באנגלית (שם המקור או התרגום הרשמי לאנגלית; מחרוזת ריקה אם הספר יצא רק בעברית)",
+                  "השם הרשמי באנגלית (שם המקור או תרגום רשמי מוכר לאנגלית; מחרוזת ריקה אם ספר ישראלי שלא תורגם)",
               },
               englishAuthor: {
                 type: Type.STRING,
                 description: "שם המחבר באנגלית (או מחרוזת ריקה)",
+              },
+              seriesName: {
+                type: Type.STRING,
+                description: "שם הסדרה בעברית אם הספר חלק מסדרה, אחרת מחרוזת ריקה",
+              },
+              seriesOrder: {
+                type: Type.INTEGER,
+                description: "מספר הכרך בסדרה (1, 2, 3...) או 0 אם ספר בודד",
               },
               genre: { type: Type.STRING, description: "ז'אנר מתוך הרשימה" },
               shortSynopsis: {
@@ -301,15 +413,24 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
               },
               reason: {
                 type: Type.STRING,
-                description: "למה הספר מתאים לה ספציפית על בסיס הספרים שדירגה",
+                description:
+                  "למה הספר מתאים ספציפית על בסיס הדירוגים וההערות (בניסוח ניטרלי מגדרית)",
               },
               basedOn: {
                 type: Type.ARRAY,
                 items: { type: Type.STRING },
-                description: "1-2 שמות ספרים מהספרייה שלה שההמלצה נשענת עליהם (או מערך ריק אם הספרייה ריקה)",
+                description:
+                  "1-2 שמות ספרים מהספרייה שההמלצה נשענת עליהם (או מערך ריק אם הספרייה ריקה)",
               },
             },
-            required: ["title", "author", "genre", "shortSynopsis", "reason", "basedOn"],
+            required: [
+              "title",
+              "author",
+              "genre",
+              "shortSynopsis",
+              "reason",
+              "basedOn",
+            ],
           },
         },
       },
@@ -325,23 +446,66 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
     candidates = match ? (JSON.parse(match[0]) as RawCandidate[]) : [];
   }
 
-  // Filter out anything already in user's library or dismissed (safety net)
-  const excludedNorm = new Set(
-    [...input.books.map((b) => b.title), ...input.dismissed.map((d) => d.title)].map(
-      normalizeHebrew
-    )
-  );
+  // Build strict exclusion sets (including base titles without trailing volume numbers!)
+  const excludedNorm = new Set<string>();
+  for (const t of [
+    ...input.books.map((b) => b.title),
+    ...input.dismissed.map((d) => d.title),
+  ]) {
+    excludedNorm.add(normalizeHebrew(t));
+    const parsed = parseNumberedHebrewTitle(t);
+    if (parsed.orderHint === 1) {
+      excludedNorm.add(normalizeHebrew(parsed.baseTitle));
+    }
+  }
+
   const seenTitles = new Set<string>();
+  const seenAuthors = new Set<string>();
+
   const filteredCandidates = candidates.filter((c) => {
     if (!c?.title?.trim()) return false;
-    const norm = normalizeHebrew(c.title);
-    if (excludedNorm.has(norm) || seenTitles.has(norm)) return false;
-    seenTitles.add(norm);
+    const normTitle = normalizeHebrew(c.title);
+    const baseNorm = normalizeHebrew(parseNumberedHebrewTitle(c.title).baseTitle);
+    const normAuthor = normalizeHebrew(c.author || "");
+
+    if (
+      excludedNorm.has(normTitle) ||
+      (excludedNorm.has(baseNorm) && (!c.seriesOrder || c.seriesOrder === 1)) ||
+      seenTitles.has(normTitle)
+    ) {
+      return false;
+    }
+
+    // Enforce max 1 recommendation per author
+    if (normAuthor && seenAuthors.has(normAuthor)) {
+      return false;
+    }
+
+    // Enforce series rules in TypeScript!
+    const normSeries = c.seriesName?.trim()
+      ? normalizeHebrew(c.seriesName)
+      : "";
+    const order =
+      typeof c.seriesOrder === "number" && c.seriesOrder >= 1
+        ? Math.round(c.seriesOrder)
+        : null;
+
+    if (normSeries && seriesCtx.blockedSeriesNames.has(normSeries)) {
+      return false;
+    }
+    if (normSeries && order && order > 1) {
+      const readOrders = seriesCtx.readSeriesOrders.get(normSeries);
+      if (!readOrders || !readOrders.has(order - 1)) {
+        return false; // Never recommend Book #2+ if N-1 wasn't read!
+      }
+    }
+
+    seenTitles.add(normTitle);
+    if (normAuthor) seenAuthors.add(normAuthor);
     return true;
   });
 
   // Verify Libby (Tel Aviv / Beit Ariela) live in parallel!
-  // Optional e-vrit Search Grounding runs only if enabled (paid/grounded tier)
   const useSearchGrounding =
     process.env.ENABLE_GEMINI_SEARCH_GROUNDING === "true";
 
@@ -365,19 +529,29 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
 
     const cleanEnTitle = c.englishTitle?.trim() || null;
     const cleanEnAuthor = c.englishAuthor?.trim() || null;
+    const cleanSeriesName = c.seriesName?.trim() || null;
+    const cleanSeriesOrder =
+      cleanSeriesName &&
+      typeof c.seriesOrder === "number" &&
+      c.seriesOrder >= 1 &&
+      c.seriesOrder <= 100
+        ? Math.round(c.seriesOrder)
+        : null;
 
     return {
       title: c.title.trim(),
       author: c.author.trim(),
       englishTitle: cleanEnTitle,
       englishAuthor: cleanEnAuthor,
+      seriesName: cleanSeriesName,
+      seriesOrder: cleanSeriesOrder,
       goodreadsUrl: buildGoodreadsUrl(
         c.title.trim(),
         c.author.trim(),
         cleanEnTitle,
         cleanEnAuthor
       ),
-      genre: mapGenreTextToCanonical(c.genre) || c.genre.trim(),
+      genre: mapGenreTextToCanonical(c.genre) || "פרוזה ודרמה",
       shortSynopsis: c.shortSynopsis.trim(),
       reason: c.reason.trim(),
       basedOn: Array.isArray(c.basedOn) ? c.basedOn.slice(0, 3) : [],
@@ -387,16 +561,16 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
     };
   });
 
-  // Prioritize verified books (available in Libby > in Libby catalog > verified on e-vrit)
+  // Taste rank leads ((N - idx) * 5), while Libby availability gives a balanced bonus (+12 / +6)
+  // so top e-vrit matches aren't displaced by lower-ranked Libby books!
+  const total = enriched.length;
   const scored = enriched
     .map((item, originalIndex) => {
-      let score = 0;
-      if (item.libby.found && item.libby.isAvailable) score += 50;
-      else if (item.libby.found) score += 35;
-      if (item.evrit.verified) score += 30;
-      if (item.evrit.directUrl) score += 10;
-      // Preserve AI's taste ranking as tiebreaker
-      score -= originalIndex * 2;
+      let score = (total - originalIndex) * 5;
+      if (item.libby.found && item.libby.isAvailable) score += 12;
+      else if (item.libby.found) score += 6;
+      if (item.evrit.verified) score += 8;
+      if (item.evrit.directUrl) score += 4;
       return { item, score };
     })
     .sort((a, b) => b.score - a.score)

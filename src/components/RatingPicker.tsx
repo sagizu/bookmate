@@ -18,9 +18,41 @@ const RATING_LABELS: Record<number, string> = {
 interface RatingPickerProps {
   value: number | null;
   onChange: (val: number | null) => void;
+  compact?: boolean;
 }
 
-export function RatingPicker({ value, onChange }: RatingPickerProps) {
+export function RatingPicker({
+  value,
+  onChange,
+  compact = false,
+}: RatingPickerProps) {
+  if (compact) {
+    return (
+      <div className="grid grid-cols-5 gap-1.5 pt-2" dir="ltr">
+        {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num) => {
+          const active = value === num;
+          const isHigh = num >= 8;
+          return (
+            <button
+              key={num}
+              type="button"
+              onClick={() => onChange(active ? null : num)}
+              className={`h-9 rounded-lg font-semibold text-xs transition-all active:scale-95 ${
+                active
+                  ? isHigh
+                    ? "bg-[#B85038] text-white shadow-xs"
+                    : "bg-[#231F1D] text-white shadow-xs"
+                  : "bg-[#F4EFE7] text-[#3B332E] hover:bg-[#EAE1D4]"
+              }`}
+            >
+              {num}
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-2.5">
       <div className="flex items-center justify-between">

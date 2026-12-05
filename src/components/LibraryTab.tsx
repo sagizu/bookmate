@@ -3,17 +3,22 @@
 import { useMemo, useState } from "react";
 import {
   BookOpen,
+  BookmarkPlus,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
+  Layers,
+  LayoutList,
   Plus,
   Search,
+  Sparkles,
   Star,
   Tag,
   Users,
-  BookmarkPlus,
-  Sparkles,
+  X,
 } from "lucide-react";
 import { BookCover } from "@/components/BookCover";
-import { buildGoodreadsUrl } from "@/lib/catalogs";
+import { buildGoodreadsUrl, normalizeHebrew } from "@/lib/book-urls";
 import type { Book, BookStatus, UserProfile } from "@/types/book";
 
 interface LibraryTabProps {
@@ -42,6 +47,19 @@ const STATUS_LABELS: Record<BookStatus, string> = {
   want_to_read: "רוצה לקרוא",
 };
 
+type DisplayEntry =
+  | { kind: "single"; book: Book }
+  | {
+      kind: "series";
+      key: string;
+      seriesName: string;
+      author: string;
+      books: Book[];
+      readCount: number;
+      avgRating: number | null;
+      nextUnread: Book | null;
+    };
+
 export function LibraryTab({
   currentUid,
   viewingUid,
@@ -58,6 +76,8 @@ export function LibraryTab({
   const [genreFilter, setGenreFilter] = useState<string>("all");
   const [searchText, setSearchText] = useState("");
   const [sortBy, setSortBy] = useState<"recent" | "rating" | "title">("recent");
+  const [groupSeries, setGroupSeries] = useState(true);
+  const [expandedSeries, setExpandedSeries] = useState<Set<string>>(new Set());
 
   const isViewingSelf = viewingUid === currentUid;
   const viewingProfile = profiles.find((p) => p.uid === viewingUid);
@@ -75,7 +95,6 @@ export function LibraryTab({
     return { readCount: readBooks.length, avg, wantCount };
   }, [books]);
 
-  // Distinct genres present in this library with counts
   const availableGenres = useMemo(() => {
     const counts = new Map<string, number>();
     for (const b of books) {
@@ -96,6 +115,7 @@ export function LibraryTab({
         b.title.toLowerCase().includes(q) ||
         b.author.toLowerCase().includes(q) ||
         (b.genre || "").toLowerCase().includes(q) ||
+        (b.seriesName || "").toLowerCase().includes(q) ||
         b.notes.toLowerCase().includes(q)
       );
     });
@@ -107,15 +127,264 @@ export function LibraryTab({
       if (sortBy === "title") {
         return a.title.localeCompare(b.title, "he");
       }
-      return b.updatedAt.getTime() - a.updatedAt.getTime();
+      const timeDiff = b.updatedAt.getTime() - a.updatedAt.getTime();
+      if (timeDiff !== 0) return timeDiff;
+      return (a.seriesOrder ?? 999) - (b.seriesOrder ?? 999);
     });
   }, [books, statusFilter, genreFilter, searchText, sortBy]);
 
+  // Build display entries: optionally group multi-book series into collapsible stacks
+  const displayEntries = useMemo<DisplayEntry[]>(() => {
+    const shouldGroup = groupSeries && !searchText.trim();
+    if (!shouldGroup) {
+      return filteredBooks.map((book) => ({ kind: "single", book }));
+    }
+
+    const seriesBuckets = new Map<string, Book[]>();
+    for (const b of filteredBooks) {
+      if (b.seriesName?.trim()) {
+        const key = normalizeHebrew(b.seriesName);
+        if (key) {
+          const arr = seriesBuckets.get(key) || [];
+          arr.push(b);
+          seriesBuckets.set(key, arr);
+        }
+      }
+    }
+
+    const entries: DisplayEntry[] = [];
+    const emittedSeries = new Set<string>();
+
+    for (const b of filteredBooks) {
+      const key = b.seriesName?.trim() ? normalizeHebrew(b.seriesName) : "";
+      const bucket = key ? seriesBuckets.get(key) : undefined;
+
+      if (bucket && bucket.length >= 2) {
+        if (emittedSeries.has(key)) continue;
+        emittedSeries.add(key);
+
+        const ordered = [...bucket].sort(
+          (x, y) =>
+            (x.seriesOrder ?? 999) - (y.seriesOrder ?? 999) ||
+            x.title.localeCompare(y.title, "he")
+        );
+        const readInSeries = ordered.filter((x) => x.status === "read");
+        const ratedInSeries = readInSeries.filter((x) => x.rating !== null);
+        const avgRating =
+          ratedInSeries.length > 0
+            ? Number(
+                (
+                  ratedInSeries.reduce((s, x) => s + (x.rating || 0), 0) /
+                  ratedInSeries.length
+                ).toFixed(1)
+              )
+            : null;
+        const nextUnread =
+          ordered.find((x) => x.status === "reading") ||
+          ordered.find((x) => x.status === "want_to_read") ||
+          null;
+
+        entries.push({
+          kind: "series",
+          key,
+          seriesName: ordered[0].seriesName || "",
+          author: ordered.find((x) => x.author)?.author || "",
+          books: ordered,
+          readCount: readInSeries.length,
+          avgRating,
+          nextUnread,
+        });
+      } else {
+        entries.push({ kind: "single", book: b });
+      }
+    }
+
+    return entries;
+  }, [filteredBooks, groupSeries, searchText]);
+
+  const hasAnySeries = useMemo(
+    () => books.some((b) => Boolean(b.seriesName)),
+    [books]
+  );
+
+  const toggleSeriesExpand = (key: string) => {
+    setExpandedSeries((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const renderSingleBookCard = (book: Book) => {
+    const srcBadge = book.source ? SOURCE_LABELS[book.source] : null;
+    const evritUrl = `https://www.e-vrit.co.il/?search=${encodeURIComponent(book.title)}`;
+    const libbyUrl = book.libbyId
+      ? `https://telaviv.overdrive.com/media/${encodeURIComponent(book.libbyId)}`
+      : `https://telaviv.overdrive.com/search?query=${encodeURIComponent(book.title)}`;
+    const goodreadsUrl = buildGoodreadsUrl(
+      book.title,
+      book.author,
+      book.englishTitle,
+      book.englishAuthor
+    );
+
+    return (
+      <div
+        key={book.id}
+        onClick={() => isViewingSelf && onEditBook(book)}
+        className={`bg-white rounded-2xl p-3.5 border border-[#EAE1D4] flex gap-3.5 transition-all ${
+          isViewingSelf
+            ? "cursor-pointer hover:border-[#D4C5B2] active:scale-[0.99]"
+            : ""
+        }`}
+      >
+        <BookCover
+          title={book.title}
+          author={book.author}
+          coverUrl={book.coverUrl}
+          size="md"
+        />
+
+        <div className="flex-1 min-w-0 flex flex-col justify-between">
+          <div>
+            {book.seriesName && (
+              <p className="text-[11px] font-semibold text-[#B85038] truncate mb-0.5">
+                {book.seriesName}
+                {book.seriesOrder ? ` · ספר ${book.seriesOrder}` : ""}
+              </p>
+            )}
+
+            <div className="flex items-start justify-between gap-2">
+              <h3 className="font-serif-he text-base font-bold text-[#231F1D] leading-snug line-clamp-2">
+                {book.title}
+              </h3>
+              {book.rating !== null && (
+                <span
+                  className={`shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-xs font-bold ${
+                    book.rating >= 8
+                      ? "bg-[#D98A2B]/15 text-[#9A5D12]"
+                      : book.rating >= 6
+                      ? "bg-[#F4EFE7] text-[#524942]"
+                      : "bg-stone-100 text-stone-500"
+                  }`}
+                >
+                  <Star className="w-3 h-3 fill-current" />
+                  {book.rating}
+                </span>
+              )}
+            </div>
+
+            {book.author && (
+              <p className="text-xs text-[#6C6259] truncate mt-0.5">
+                {book.author}
+              </p>
+            )}
+
+            {book.notes && (
+              <p className="text-xs text-[#524942] mt-1.5 line-clamp-2 bg-[#FAF7F2] px-2.5 py-1.5 rounded-lg">
+                &ldquo;{book.notes}&rdquo;
+              </p>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-2 mt-2.5 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#F4EFE7] text-[#524942]">
+                {STATUS_LABELS[book.status]}
+              </span>
+              {book.genre && (
+                <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#B85038]/10 text-[#973D28]">
+                  {book.genre}
+                </span>
+              )}
+              {srcBadge && (
+                <span
+                  className={`text-[10px] font-medium px-2 py-0.5 rounded-full ${srcBadge.className}`}
+                >
+                  {srcBadge.text}
+                </span>
+              )}
+              {book.pages && (
+                <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#FAF7F2] text-[#6C6259] border border-[#EAE1D4]">
+                  {book.pages} עמ׳
+                </span>
+              )}
+            </div>
+
+            {!isViewingSelf ? (
+              <div
+                className="flex items-center gap-1.5"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <a
+                  href={goodreadsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[10px] font-semibold text-[#5B442A] bg-[#F4EFE7] px-2.5 py-1 rounded-lg inline-flex items-center gap-0.5"
+                >
+                  Goodreads
+                  <ExternalLink className="w-2.5 h-2.5" />
+                </a>
+                <button
+                  type="button"
+                  onClick={() => onCopyToMyWantToRead(book)}
+                  className="text-[11px] font-semibold text-[#B85038] bg-[#B85038]/10 hover:bg-[#B85038]/15 px-2.5 py-1 rounded-lg inline-flex items-center gap-1"
+                >
+                  <BookmarkPlus className="w-3.5 h-3.5" />
+                  שמירה אצלי
+                </button>
+              </div>
+            ) : (
+              <div
+                className="flex items-center gap-1.5"
+                onClick={(e) => e.stopPropagation()}
+              >
+                {book.status === "want_to_read" && (
+                  <>
+                    <a
+                      href={evritUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[10px] font-semibold text-[#2F4B8C] bg-[#2F4B8C]/10 px-2.5 py-1 rounded-lg inline-flex items-center gap-0.5"
+                    >
+                      עברית
+                      <ExternalLink className="w-2.5 h-2.5" />
+                    </a>
+                    <a
+                      href={libbyUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[10px] font-semibold text-[#285D4D] bg-[#285D4D]/10 px-2.5 py-1 rounded-lg inline-flex items-center gap-0.5"
+                    >
+                      ליבי
+                      <ExternalLink className="w-2.5 h-2.5" />
+                    </a>
+                  </>
+                )}
+                <a
+                  href={goodreadsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="צפייה ב-Goodreads"
+                  className="text-[10px] font-semibold text-[#5B442A] bg-[#F4EFE7] hover:bg-[#EAE1D4] px-2.5 py-1 rounded-lg inline-flex items-center gap-0.5 transition-colors"
+                >
+                  Goodreads
+                  <ExternalLink className="w-2.5 h-2.5" />
+                </a>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-4">
-      {/* Family Switcher (shown when more than 1 family member exists) */}
+      {/* Family Switcher */}
       {profiles.length > 1 && (
-        <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
           <Users className="w-4 h-4 text-[#6C6259] shrink-0" />
           {profiles.map((p) => {
             const active = p.uid === viewingUid;
@@ -158,12 +427,22 @@ export function LibraryTab({
         </div>
       )}
 
-      {/* Compact Stats Row */}
+      {/* Compact Clickable Stats Row */}
       <div className="grid grid-cols-3 gap-2.5">
-        <div className="bg-white rounded-2xl p-3 border border-[#EAE1D4] text-center">
+        <button
+          type="button"
+          onClick={() =>
+            setStatusFilter(statusFilter === "read" ? "all" : "read")
+          }
+          className={`bg-white rounded-2xl p-3 border text-center transition-colors ${
+            statusFilter === "read"
+              ? "border-[#B85038] ring-1 ring-[#B85038]/20"
+              : "border-[#EAE1D4]"
+          }`}
+        >
           <p className="text-xl font-bold text-[#231F1D]">{stats.readCount}</p>
           <p className="text-[11px] text-[#6C6259]">נקראו</p>
-        </div>
+        </button>
         <div className="bg-white rounded-2xl p-3 border border-[#EAE1D4] text-center">
           <p className="text-xl font-bold text-[#D98A2B] flex items-center justify-center gap-1">
             {stats.avg}
@@ -173,16 +452,28 @@ export function LibraryTab({
           </p>
           <p className="text-[11px] text-[#6C6259]">ציון ממוצע</p>
         </div>
-        <div className="bg-white rounded-2xl p-3 border border-[#EAE1D4] text-center">
+        <button
+          type="button"
+          onClick={() =>
+            setStatusFilter(
+              statusFilter === "want_to_read" ? "all" : "want_to_read"
+            )
+          }
+          className={`bg-white rounded-2xl p-3 border text-center transition-colors ${
+            statusFilter === "want_to_read"
+              ? "border-[#B85038] ring-1 ring-[#B85038]/20"
+              : "border-[#EAE1D4]"
+          }`}
+        >
           <p className="text-xl font-bold text-[#B85038]">{stats.wantCount}</p>
           <p className="text-[11px] text-[#6C6259]">רוצה לקרוא</p>
-        </div>
+        </button>
       </div>
 
       {/* Filter & Search Bar */}
       <div className="space-y-2.5">
         {/* Status pills */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
           {(
             [
               ["all", `הכל (${books.length})`],
@@ -206,9 +497,9 @@ export function LibraryTab({
           ))}
         </div>
 
-        {/* Genre filter pills (shown dynamically when books have genres) */}
+        {/* Genre filter pills */}
         {availableGenres.length > 0 && (
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
             <Tag className="w-3.5 h-3.5 text-[#9B8F82] shrink-0" />
             <button
               type="button"
@@ -246,18 +537,51 @@ export function LibraryTab({
               type="text"
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
-              placeholder="חיפוש בספרייה לפי ספר, מחבר, ז'אנר או הערה..."
-              className="w-full h-10 pr-9 pl-3 rounded-xl bg-white border border-[#EAE1D4] focus:border-[#B85038] outline-none text-xs"
+              placeholder="חיפוש בספרייה לפי ספר, סדרה, מחבר או ז'אנר..."
+              className="w-full h-10 pr-9 pl-8 rounded-xl bg-white border border-[#EAE1D4] focus:border-[#B85038] outline-none text-[16px] sm:text-xs"
             />
             <Search className="w-4 h-4 text-[#9B8F82] absolute right-3 top-3" />
+            {searchText && (
+              <button
+                type="button"
+                onClick={() => setSearchText("")}
+                aria-label="נקה חיפוש"
+                className="p-1 text-[#9B8F82] hover:text-[#231F1D] absolute left-2 top-2"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
+
+          {hasAnySeries && (
+            <button
+              type="button"
+              onClick={() => setGroupSeries((prev) => !prev)}
+              title={groupSeries ? "הצג כרשימה שטוחה" : "קבץ לפי סדרות"}
+              className={`h-10 px-2.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1 shrink-0 transition-colors ${
+                groupSeries
+                  ? "bg-[#231F1D] text-white border-[#231F1D]"
+                  : "bg-white text-[#524942] border-[#EAE1D4]"
+              }`}
+            >
+              {groupSeries ? (
+                <Layers className="w-3.5 h-3.5" />
+              ) : (
+                <LayoutList className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden sm:inline">
+                {groupSeries ? "סדרות" : "רשימה"}
+              </span>
+            </button>
+          )}
+
           <select
             value={sortBy}
             onChange={(e) =>
               setSortBy(e.target.value as "recent" | "rating" | "title")
             }
             aria-label="מיון"
-            className="h-10 px-2.5 rounded-xl bg-white border border-[#EAE1D4] text-xs text-[#524942] outline-none"
+            className="h-10 px-2.5 rounded-xl bg-white border border-[#EAE1D4] text-[16px] sm:text-xs text-[#524942] outline-none"
           >
             <option value="recent">אחרונים</option>
             <option value="rating">לפי ציון</option>
@@ -266,7 +590,7 @@ export function LibraryTab({
         </div>
       </div>
 
-      {/* Book List */}
+      {/* Book & Series Stack List */}
       {loading ? (
         <div className="space-y-3">
           {[1, 2, 3].map((n) => (
@@ -276,7 +600,7 @@ export function LibraryTab({
             />
           ))}
         </div>
-      ) : filteredBooks.length === 0 ? (
+      ) : displayEntries.length === 0 ? (
         <div className="bg-white rounded-3xl border border-[#EAE1D4] p-8 text-center space-y-3">
           <div className="w-14 h-14 rounded-2xl bg-[#FAF7F2] border border-[#EAE1D4] mx-auto flex items-center justify-center text-[#B85038]">
             <BookOpen className="w-7 h-7" />
@@ -289,7 +613,7 @@ export function LibraryTab({
             </p>
             <p className="text-xs text-[#6C6259] mt-1">
               {books.length === 0
-                ? "הוסף/י כמה ספרים שקראת עם ציון 1–10 כדי שה-AI ילמד את הטעם שלך."
+                ? "הוסף/י כמה ספרים (או סדרה שלמה!) עם ציון 1–10 כדי שה-AI ילמד את הטעם שלך."
                 : "נסה/י לשנות את הסינון או מילת החיפוש."}
             </p>
           </div>
@@ -301,7 +625,7 @@ export function LibraryTab({
                 className="px-4 py-2.5 rounded-xl bg-[#B85038] text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm"
               >
                 <Plus className="w-4 h-4" />
-                הוספת ספר ראשון
+                הוספת ספר או סדרה
               </button>
               <button
                 type="button"
@@ -315,160 +639,153 @@ export function LibraryTab({
           )}
         </div>
       ) : (
-        <div className="space-y-2.5">
-          {filteredBooks.map((book) => {
-            const srcBadge = book.source ? SOURCE_LABELS[book.source] : null;
-            const evritUrl = `https://www.e-vrit.co.il/?search=${encodeURIComponent(book.title)}`;
-            const libbyUrl = book.libbyId
-              ? `https://telaviv.overdrive.com/media/${encodeURIComponent(book.libbyId)}`
-              : `https://telaviv.overdrive.com/search?query=${encodeURIComponent(book.title)}`;
-            const goodreadsUrl = buildGoodreadsUrl(
-              book.title,
-              book.author,
-              book.englishTitle,
-              book.englishAuthor
+        <div className="space-y-3">
+          {displayEntries.map((entry) => {
+            if (entry.kind === "single") {
+              return renderSingleBookCard(entry.book);
+            }
+
+            const isOpen = expandedSeries.has(entry.key);
+            const coverBook = entry.nextUnread || entry.books[0];
+            const progressPct = Math.round(
+              (entry.readCount / Math.max(1, entry.books.length)) * 100
             );
 
             return (
               <div
-                key={book.id}
-                onClick={() => isViewingSelf && onEditBook(book)}
-                className={`bg-white rounded-2xl p-3.5 border border-[#EAE1D4] flex gap-3.5 transition-all ${
-                  isViewingSelf
-                    ? "cursor-pointer hover:border-[#D4C5B2] active:scale-[0.99]"
-                    : ""
-                }`}
+                key={`series-${entry.key}`}
+                className="bg-white rounded-2xl border border-[#DFD2C0] shadow-[0_3px_0_-1px_#FAF7F2,0_4px_0_-1px_#DED3C3] overflow-hidden"
               >
-                <BookCover
-                  title={book.title}
-                  author={book.author}
-                  coverUrl={book.coverUrl}
-                  size="md"
-                />
+                {/* Collapsed Series Stack Header */}
+                <button
+                  type="button"
+                  onClick={() => toggleSeriesExpand(entry.key)}
+                  className="w-full p-3.5 flex items-center gap-3.5 text-right hover:bg-[#FAF7F2]/60 transition-colors"
+                >
+                  <BookCover
+                    title={entry.seriesName}
+                    author={entry.author}
+                    coverUrl={coverBook?.coverUrl}
+                    size="md"
+                  />
+                  <div className="flex-1 min-w-0 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#B85038]/12 text-[#B85038] inline-flex items-center gap-1">
+                        <Layers className="w-3 h-3" />
+                        סדרה · {entry.books.length} ספרים
+                      </span>
+                      {entry.avgRating !== null && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-xs font-bold bg-[#D98A2B]/15 text-[#9A5D12]">
+                          <Star className="w-3 h-3 fill-current" />
+                          {entry.avgRating}
+                        </span>
+                      )}
+                    </div>
 
-                <div className="flex-1 min-w-0 flex flex-col justify-between">
-                  <div>
-                    <div className="flex items-start justify-between gap-2">
-                      <h3 className="font-serif-he text-base font-bold text-[#231F1D] leading-snug line-clamp-2">
-                        {book.title}
-                      </h3>
-                      {book.rating !== null && (
-                        <span
-                          className={`shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-xs font-bold ${
-                            book.rating >= 8
-                              ? "bg-[#D98A2B]/15 text-[#9A5D12]"
-                              : book.rating >= 6
-                              ? "bg-[#F4EFE7] text-[#524942]"
-                              : "bg-stone-100 text-stone-500"
+                    <h3 className="font-serif-he text-base font-bold text-[#231F1D] truncate">
+                      {entry.seriesName}
+                    </h3>
+                    {entry.author && (
+                      <p className="text-xs text-[#6C6259] truncate">
+                        {entry.author}
+                      </p>
+                    )}
+
+                    {/* Progress Bar */}
+                    <div className="space-y-1 pt-0.5">
+                      <div className="flex items-center justify-between text-[11px] text-[#6C6259]">
+                        <span>
+                          {entry.readCount}/{entry.books.length} נקראו
+                        </span>
+                        {entry.nextUnread && (
+                          <span className="truncate max-w-[60%] text-[#285D4D] font-medium">
+                            הבא: #{entry.nextUnread.seriesOrder || "?"}{" "}
+                            {entry.nextUnread.title}
+                          </span>
+                        )}
+                      </div>
+                      <div className="h-1.5 rounded-full bg-[#F1E9DD] overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-[#B85038]"
+                          style={{ width: `${progressPct}%` }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="text-[#9B8F82] shrink-0">
+                    {isOpen ? (
+                      <ChevronUp className="w-5 h-5" />
+                    ) : (
+                      <ChevronDown className="w-5 h-5" />
+                    )}
+                  </div>
+                </button>
+
+                {/* Expanded Chronological Volumes */}
+                {isOpen && (
+                  <div className="border-t border-[#EFE6D8] bg-[#FAF7F2]/50 divide-y divide-[#EFE6D8]">
+                    {entry.books.map((vol) => {
+                      const grUrl = buildGoodreadsUrl(
+                        vol.title,
+                        vol.author,
+                        vol.englishTitle,
+                        vol.englishAuthor
+                      );
+                      return (
+                        <div
+                          key={vol.id}
+                          onClick={() => isViewingSelf && onEditBook(vol)}
+                          className={`px-3.5 py-2.5 flex items-center gap-3 ${
+                            isViewingSelf
+                              ? "cursor-pointer hover:bg-white/80"
+                              : ""
                           }`}
                         >
-                          <Star className="w-3 h-3 fill-current" />
-                          {book.rating}
-                        </span>
-                      )}
-                    </div>
+                          <span className="w-6 text-center text-xs font-bold text-[#B85038] shrink-0">
+                            #{vol.seriesOrder || "·"}
+                          </span>
+                          <BookCover
+                            title={vol.title}
+                            author={vol.author}
+                            coverUrl={vol.coverUrl}
+                            size="xs"
+                          />
+                          <div className="flex-1 min-w-0">
+                            <p className="text-sm font-semibold text-[#231F1D] truncate">
+                              {vol.title}
+                            </p>
+                            <div className="flex items-center gap-1.5 text-[10px] text-[#6C6259] mt-0.5">
+                              <span>{STATUS_LABELS[vol.status]}</span>
+                              {vol.pages && <span>· {vol.pages} עמ׳</span>}
+                            </div>
+                          </div>
 
-                    {book.author && (
-                      <p className="text-xs text-[#6C6259] truncate mt-0.5">
-                        {book.author}
-                      </p>
-                    )}
-
-                    {book.notes && (
-                      <p className="text-xs text-[#524942] mt-1.5 line-clamp-2 bg-[#FAF7F2] px-2.5 py-1.5 rounded-lg">
-                        &ldquo;{book.notes}&rdquo;
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 mt-2.5">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#F4EFE7] text-[#524942]">
-                        {STATUS_LABELS[book.status]}
-                      </span>
-                      {book.genre && (
-                        <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#B85038]/10 text-[#973D28]">
-                          {book.genre}
-                        </span>
-                      )}
-                      {srcBadge && (
-                        <span
-                          className={`text-[10px] font-medium px-2 py-0.5 rounded-full ${srcBadge.className}`}
-                        >
-                          {srcBadge.text}
-                        </span>
-                      )}
-                      {book.pages && (
-                        <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#FAF7F2] text-[#6C6259] border border-[#EAE1D4]">
-                          {book.pages} עמ׳
-                        </span>
-                      )}
-                    </div>
-
-                    {!isViewingSelf ? (
-                      <div
-                        className="flex items-center gap-1.5"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <a
-                          href={goodreadsUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-[10px] font-semibold text-[#5B442A] bg-[#F4EFE7] px-2 py-1 rounded-lg inline-flex items-center gap-0.5"
-                        >
-                          GR
-                          <ExternalLink className="w-2.5 h-2.5" />
-                        </a>
-                        <button
-                          type="button"
-                          onClick={() => onCopyToMyWantToRead(book)}
-                          className="text-[11px] font-semibold text-[#B85038] bg-[#B85038]/10 hover:bg-[#B85038]/15 px-2.5 py-1 rounded-lg inline-flex items-center gap-1"
-                        >
-                          <BookmarkPlus className="w-3.5 h-3.5" />
-                          שמירה אצלי
-                        </button>
-                      </div>
-                    ) : (
-                      <div
-                        className="flex items-center gap-1.5"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        {book.status === "want_to_read" && (
-                          <>
+                          <div
+                            className="flex items-center gap-1.5 shrink-0"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {vol.rating !== null && (
+                              <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-lg text-xs font-bold bg-[#D98A2B]/15 text-[#9A5D12]">
+                                <Star className="w-3 h-3 fill-current" />
+                                {vol.rating}
+                              </span>
+                            )}
                             <a
-                              href={evritUrl}
+                              href={grUrl}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="text-[10px] font-semibold text-[#2F4B8C] bg-[#2F4B8C]/10 px-2 py-1 rounded-lg inline-flex items-center gap-0.5"
+                              title="Goodreads"
+                              className="p-1.5 rounded-lg bg-[#F4EFE7] hover:bg-[#EAE1D4] text-[#5B442A]"
                             >
-                              עברית
-                              <ExternalLink className="w-2.5 h-2.5" />
+                              <ExternalLink className="w-3 h-3" />
                             </a>
-                            <a
-                              href={libbyUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-[10px] font-semibold text-[#285D4D] bg-[#285D4D]/10 px-2 py-1 rounded-lg inline-flex items-center gap-0.5"
-                            >
-                              ליבי
-                              <ExternalLink className="w-2.5 h-2.5" />
-                            </a>
-                          </>
-                        )}
-                        <a
-                          href={goodreadsUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          title="צפייה ב-Goodreads"
-                          className="text-[10px] font-semibold text-[#5B442A] bg-[#F4EFE7] hover:bg-[#EAE1D4] px-2 py-1 rounded-lg inline-flex items-center gap-0.5 transition-colors"
-                        >
-                          Goodreads
-                          <ExternalLink className="w-2.5 h-2.5" />
-                        </a>
-                      </div>
-                    )}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
-                </div>
+                )}
               </div>
             );
           })}

@@ -1,9 +1,24 @@
 import {
+  buildEvritSearchUrl,
+  buildGoodreadsUrl,
+  buildLibbyDirectUrl,
+  buildLibbySearchUrl,
+  normalizeHebrew,
+} from "@/lib/book-urls";
+import {
   BOOK_GENRES,
   type EvritAvailability,
   type LibbyAvailability,
   type SearchBookResult,
 } from "@/types/book";
+
+export {
+  buildEvritSearchUrl,
+  buildGoodreadsUrl,
+  buildLibbyDirectUrl,
+  buildLibbySearchUrl,
+  normalizeHebrew,
+};
 
 const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -46,60 +61,18 @@ export function decodeHtmlEntities(input: string): string {
 /**
  * Clean OverDrive Hebrew titles that often append an English translation in parentheses,
  * e.g. "שלוש קומות‏ (The Reasonable Person)" -> "שלוש קומות"
+ * Preserves numeric volume suffixes like "עוזרת הבית (1)".
  */
 export function cleanHebrewTitle(rawTitle: string): string {
   const withoutRlm = rawTitle.replace(/[\u200E\u200F\u202A-\u202E]/g, "").trim();
   const hasHebrew = /[\u0590-\u05FF]/.test(withoutRlm);
   if (!hasHebrew) return withoutRlm;
 
+  // Only strip trailing parenthetical when it actually contains Latin letters (an English translation)
   const stripped = withoutRlm
-    .replace(/\s*\([A-Za-z0-9\s'".,:;!?&/-]+\)\s*$/, "")
+    .replace(/\s*\((?=[^)]*[A-Za-z])[A-Za-z0-9\s'".,:;!?&/-]+\)\s*$/, "")
     .trim();
   return stripped || withoutRlm;
-}
-
-export function normalizeHebrew(input: string): string {
-  return input
-    .replace(/[\u0591-\u05C7]/g, "") // remove niqqud
-    .replace(/[\u200E\u200F\u202A-\u202E]/g, "")
-    .replace(/["'״׳`.,:;!?()\[\]\-–—/\\]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
-}
-
-export function buildEvritSearchUrl(title: string, author?: string): string {
-  const q = author ? `${title} ${author}`.trim() : title.trim();
-  return `https://www.e-vrit.co.il/?search=${encodeURIComponent(q)}`;
-}
-
-export function buildLibbySearchUrl(query: string): string {
-  return `https://telaviv.overdrive.com/search?query=${encodeURIComponent(query.trim())}`;
-}
-
-export function buildLibbyDirectUrl(libbyId: string): string {
-  return `https://telaviv.overdrive.com/media/${encodeURIComponent(libbyId)}`;
-}
-
-/**
- * Build a Goodreads search URL. Uses official English title + author when available
- * (much better match for translated books & translated Israeli authors), and falls back
- * to Hebrew search for Israeli-only books (which Goodreads indexes in Hebrew).
- */
-export function buildGoodreadsUrl(
-  title: string,
-  author?: string | null,
-  englishTitle?: string | null,
-  englishAuthor?: string | null
-): string {
-  const cleanEnTitle = (englishTitle || "").trim();
-  const cleanEnAuthor = (englishAuthor || "").trim();
-  if (cleanEnTitle) {
-    const q = cleanEnAuthor ? `${cleanEnTitle} ${cleanEnAuthor}` : cleanEnTitle;
-    return `https://www.goodreads.com/search?q=${encodeURIComponent(q)}`;
-  }
-  const cleanHeTitle = title.trim();
-  return `https://www.goodreads.com/search?q=${encodeURIComponent(cleanHeTitle)}`;
 }
 
 /**
@@ -122,12 +95,24 @@ export function scoreSearchRelevance(
   if (normAuthor && normAuthor === normQ) return 75;
   if (normAuthor && normAuthor.includes(normQ)) return 65;
 
-  const qTokens = normQ.split(" ").filter((t) => t.length >= 2);
+  // Retain single-digit volume numbers ("1", "2", "3") so "עוזרת הבית 2" doesn't match book 1 equally
+  const qTokens = normQ
+    .split(" ")
+    .filter((t) => t.length >= 2 || /^\d+$/.test(t));
   if (qTokens.length === 0) return 0;
 
   const combined = `${normTitle} ${normAuthor}`;
-  const titleHits = qTokens.filter((t) => normTitle.includes(t)).length;
-  const combinedHits = qTokens.filter((t) => combined.includes(t)).length;
+  const titleWords = normTitle.split(" ");
+  const hasToken = (text: string, words: string[], tok: string) =>
+    /^\d+$/.test(tok) ? words.includes(tok) : text.includes(tok);
+
+  const titleHits = qTokens.filter((t) =>
+    hasToken(normTitle, titleWords, t)
+  ).length;
+  const combinedWords = combined.split(" ");
+  const combinedHits = qTokens.filter((t) =>
+    hasToken(combined, combinedWords, t)
+  ).length;
 
   if (titleHits === qTokens.length) return 68;
   if (combinedHits === qTokens.length) return 58;
@@ -322,7 +307,8 @@ export function mapGenreTextToCanonical(raw: string | null | undefined): string 
     return "פרוזה ודרמה";
   }
 
-  return cleaned.slice(0, 60);
+  // Reject placeholder/unrecognized responses rather than polluting UI with non-canonical strings
+  return null;
 }
 
 /**
@@ -577,7 +563,8 @@ export async function verifyLibbyBook(
         "User-Agent": USER_AGENT,
         Accept: "application/json",
       },
-      signal: AbortSignal.timeout(7000),
+      signal: AbortSignal.timeout(5000),
+      next: { revalidate: 300 },
     });
 
     if (!res.ok) return empty;

@@ -11,6 +11,8 @@ function makeBook(overrides: Partial<Book>): Book {
     pages: overrides.pages ?? 300,
     englishTitle: overrides.englishTitle ?? null,
     englishAuthor: overrides.englishAuthor ?? null,
+    seriesName: overrides.seriesName ?? null,
+    seriesOrder: overrides.seriesOrder ?? null,
     coverUrl: null,
     rating: overrides.rating ?? 8,
     status: overrides.status || "read",
