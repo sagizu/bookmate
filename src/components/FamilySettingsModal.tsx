@@ -132,7 +132,7 @@ export function FamilySettingsModal({
                 className="px-3 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
               >
                 <LogOut className="w-3.5 h-3.5" />
-                {isGuest ? "יציאה" : "התנתק"}
+                {isGuest ? "יציאה" : "התנתקות"}
               </button>
             </div>
 
@@ -178,8 +178,8 @@ export function FamilySettingsModal({
                 </h3>
               </div>
               <p className="text-xs text-[#6C6259] leading-relaxed">
-                הוסף כאן את כתובת ה-Gmail של אשתך כדי שתוכלו להציץ אחד בספרייה
-                של השנייה (חברים ואורחים אחרים לעולם לא רואים את הספרים שלכם).
+                הוסף/י כאן את כתובת ה-Gmail של בן/בת הזוג כדי שתוכלו להציץ בספריות
+                אחד של השנייה (חברים ואורחים אחרים לעולם לא רואים את הספרים שלכם).
               </p>
 
               <div className="space-y-1.5">

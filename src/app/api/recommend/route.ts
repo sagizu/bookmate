@@ -68,7 +68,7 @@ export async function POST(request: NextRequest) {
     console.error("Recommendation API error:", err);
     return NextResponse.json(
       {
-        error: "לא הצלחנו ליצור המלצות כרגע. נסי שוב בעוד רגע.",
+        error: "לא הצלחנו ליצור המלצות כרגע. נסה/י שוב בעוד רגע.",
         details: process.env.NODE_ENV === "development" ? message : undefined,
       },
       { status: 500 }

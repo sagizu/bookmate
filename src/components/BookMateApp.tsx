@@ -190,15 +190,12 @@ export function BookMateApp() {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       const code = (err as { code?: string })?.code || "";
-      if (
-        code === "auth/popup-blocked" ||
-        code === "auth/cancelled-popup-request"
-      ) {
+      if (code === "auth/popup-blocked" || code === "auth/cancelled-popup-request") {
         try {
           await signInWithRedirect(auth, googleProvider);
           return;
         } catch {
-          setAuthError("לא ניתן לפתוח חלון התחברות. נסה שוב.");
+          setAuthError("לא ניתן לפתוח חלון התחברות. נסה/י שוב.");
         }
       } else if (code !== "auth/popup-closed-by-user") {
         setAuthError(
@@ -305,6 +302,7 @@ export function BookMateApp() {
     await createBook(user.uid, {
       title: book.title,
       author: book.author,
+      genre: book.genre,
       coverUrl: book.coverUrl,
       rating: null,
       status: "want_to_read",
@@ -321,6 +319,7 @@ export function BookMateApp() {
     await createBook(user.uid, {
       title: rec.title,
       author: rec.author,
+      genre: rec.genre || null,
       coverUrl: rec.coverUrl,
       rating: null,
       status: "want_to_read",

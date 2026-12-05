@@ -1,7 +1,8 @@
-import type {
-  EvritAvailability,
-  LibbyAvailability,
-  SearchBookResult,
+import {
+  BOOK_GENRES,
+  type EvritAvailability,
+  type LibbyAvailability,
+  type SearchBookResult,
 } from "@/types/book";
 
 const USER_AGENT =
@@ -20,6 +21,7 @@ interface OverdriveItem {
   estimatedWaitDays?: number;
   type?: { id?: string };
   languages?: Array<{ id?: string; name?: string }>;
+  subjects?: Array<{ id?: string; name?: string }>;
   covers?: {
     cover300Wide?: { href?: string };
     cover150Wide?: { href?: string };
@@ -204,6 +206,105 @@ export function parseSimaniaMetaDescription(
 }
 
 /**
+ * Map OverDrive / Libby English subject tags into our canonical Hebrew genre list
+ */
+export function mapOverdriveSubjectsToGenre(
+  subjects?: Array<{ name?: string }>
+): string | null {
+  if (!subjects || subjects.length === 0) return null;
+  const joined = subjects
+    .map((s) => (s.name || "").toLowerCase())
+    .join(" | ");
+
+  if (
+    joined.includes("thriller") ||
+    joined.includes("mystery") ||
+    joined.includes("suspense") ||
+    joined.includes("crime")
+  ) {
+    return "מתח ומסתורין";
+  }
+  if (joined.includes("romance")) {
+    return "רומן רומנטי";
+  }
+  if (
+    joined.includes("fantasy") ||
+    joined.includes("science fiction") ||
+    joined.includes("sci-fi")
+  ) {
+    return "מדע בדיוני ופנטזיה";
+  }
+  if (joined.includes("historical fiction")) {
+    return "רומן היסטורי";
+  }
+  if (
+    joined.includes("biography") ||
+    joined.includes("autobiography") ||
+    joined.includes("memoir")
+  ) {
+    return "ביוגרפיה וזיכרונות";
+  }
+  if (joined.includes("humor") || joined.includes("comedy")) {
+    return "הומור וקליל";
+  }
+  if (
+    joined.includes("young adult") ||
+    joined.includes("juvenile") ||
+    joined.includes("children")
+  ) {
+    return "נוער וילדים";
+  }
+  if (
+    joined.includes("nonfiction") ||
+    joined.includes("psychology") ||
+    joined.includes("self-improvement") ||
+    joined.includes("business") ||
+    joined.includes("history") ||
+    joined.includes("science") ||
+    joined.includes("philosophy")
+  ) {
+    return "עיון ופסיכולוגיה";
+  }
+  if (joined.includes("fiction") || joined.includes("literature")) {
+    return "פרוזה ודרמה";
+  }
+  return null;
+}
+
+/**
+ * Match a raw Hebrew/free-text genre string to our canonical genre list when possible
+ */
+export function mapGenreTextToCanonical(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw.replace(/["'״׳*`.\n\r]/g, " ").replace(/\s+/g, " ").trim();
+  if (!cleaned) return null;
+
+  for (const canonical of BOOK_GENRES) {
+    if (cleaned === canonical || cleaned.includes(canonical)) {
+      return canonical;
+    }
+  }
+
+  if (cleaned.includes("מתח") || cleaned.includes("בלש") || cleaned.includes("מסתורין")) {
+    return "מתח ומסתורין";
+  }
+  if (cleaned.includes("רומנט")) return "רומן רומנטי";
+  if (cleaned.includes("פנטזי") || cleaned.includes("מדע בדיוני")) return "מדע בדיוני ופנטזיה";
+  if (cleaned.includes("היסטור")) return "רומן היסטורי";
+  if (cleaned.includes("ביוגרפ") || cleaned.includes("זיכרונ")) return "ביוגרפיה וזיכרונות";
+  if (cleaned.includes("הומור") || cleaned.includes("קומדי") || cleaned.includes("קליל")) return "הומור וקליל";
+  if (cleaned.includes("נוער") || cleaned.includes("ילדים")) return "נוער וילדים";
+  if (cleaned.includes("עיון") || cleaned.includes("פסיכולוג") || cleaned.includes("מדע") || cleaned.includes("עסקים")) {
+    return "עיון ופסיכולוגיה";
+  }
+  if (cleaned.includes("פרוזה") || cleaned.includes("דרמה") || cleaned.includes("רומן")) {
+    return "פרוזה ודרמה";
+  }
+
+  return cleaned.slice(0, 60);
+}
+
+/**
  * Search Steimatzky Israeli book catalog (titles, authors, crisp Hebrew covers)
  */
 export async function searchSteimatzkyHebrew(
@@ -217,8 +318,8 @@ export async function searchSteimatzkyHebrew(
         "User-Agent": USER_AGENT,
         "Accept-Language": "he-IL,he;q=0.9",
       },
-      signal: AbortSignal.timeout(6500),
-      next: { revalidate: 300 },
+      signal: AbortSignal.timeout(2800),
+      next: { revalidate: 600 },
     });
     if (!res.ok) return [];
     const html = await res.text();
@@ -242,8 +343,8 @@ export async function searchSimaniaHebrew(
         "User-Agent": USER_AGENT,
         "Accept-Language": "he-IL,he;q=0.9",
       },
-      signal: AbortSignal.timeout(6500),
-      next: { revalidate: 300 },
+      signal: AbortSignal.timeout(2800),
+      next: { revalidate: 600 },
     });
     if (!res.ok) return [];
     const html = await res.text();
@@ -267,8 +368,8 @@ export async function searchLibbyTelAviv(
         "User-Agent": USER_AGENT,
         Accept: "application/json",
       },
-      signal: AbortSignal.timeout(6500),
-      next: { revalidate: 300 },
+      signal: AbortSignal.timeout(2800),
+      next: { revalidate: 600 },
     });
 
     if (!res.ok) return [];
@@ -289,6 +390,7 @@ export async function searchLibbyTelAviv(
         author: (item.firstCreatorName || "")
           .replace(/[\u200E\u200F]/g, "")
           .trim(),
+        genre: mapOverdriveSubjectsToGenre(item.subjects),
         coverUrl:
           item.covers?.cover300Wide?.href ||
           item.covers?.cover150Wide?.href ||
@@ -344,6 +446,7 @@ export function mergeAndRankSearchResults(
       const merged: SearchBookResult = {
         ...existing.item,
         author: existing.item.author || item.author,
+        genre: existing.item.genre || item.genre || null,
         coverUrl: existing.item.coverUrl || item.coverUrl,
         libbyId: existing.item.libbyId || item.libbyId,
         libbyAvailable: existing.item.libbyAvailable ?? item.libbyAvailable,

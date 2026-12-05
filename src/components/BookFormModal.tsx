@@ -9,15 +9,17 @@ import {
   X,
   BookMarked,
   Sparkles,
+  Tag,
 } from "lucide-react";
 import { BookCover } from "@/components/BookCover";
 import { RatingPicker } from "@/components/RatingPicker";
 import type { BookWriteInput } from "@/lib/firestore-client";
-import type {
-  Book,
-  BookSource,
-  BookStatus,
-  SearchBookResult,
+import {
+  BOOK_GENRES,
+  type Book,
+  type BookSource,
+  type BookStatus,
+  type SearchBookResult,
 } from "@/types/book";
 
 interface BookFormModalProps {
@@ -30,7 +32,7 @@ interface BookFormModalProps {
 
 const STATUS_OPTIONS: Array<{ value: BookStatus; label: string }> = [
   { value: "read", label: "קראתי" },
-  { value: "reading", label: "קוראת עכשיו" },
+  { value: "reading", label: "קורא/ת עכשיו" },
   { value: "want_to_read", label: "רוצה לקרוא" },
 ];
 
@@ -55,6 +57,8 @@ export function BookFormModal({
 
   const [title, setTitle] = useState("");
   const [author, setAuthor] = useState("");
+  const [genre, setGenre] = useState<string | null>(null);
+  const [detectingGenre, setDetectingGenre] = useState(false);
   const [coverUrl, setCoverUrl] = useState<string | null>(null);
   const [rating, setRating] = useState<number | null>(null);
   const [status, setStatus] = useState<BookStatus>("read");
@@ -68,6 +72,8 @@ export function BookFormModal({
   const [error, setError] = useState<string | null>(null);
 
   const searchAbortRef = useRef<AbortController | null>(null);
+  const searchCacheRef = useRef<Map<string, SearchBookResult[]>>(new Map());
+  const genreAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -75,10 +81,12 @@ export function BookFormModal({
     setSearchQuery("");
     setSearchResults([]);
     setShowDropdown(false);
+    setDetectingGenre(false);
 
     if (editingBook) {
       setTitle(editingBook.title);
       setAuthor(editingBook.author);
+      setGenre(editingBook.genre || null);
       setCoverUrl(editingBook.coverUrl);
       setRating(editingBook.rating);
       setStatus(editingBook.status);
@@ -89,6 +97,7 @@ export function BookFormModal({
     } else {
       setTitle("");
       setAuthor("");
+      setGenre(null);
       setCoverUrl(null);
       setRating(null);
       setStatus("read");
@@ -99,12 +108,20 @@ export function BookFormModal({
     }
   }, [open, editingBook]);
 
-  // Debounced book autocomplete search
+  // Fast debounced autocomplete search with client-side caching
   useEffect(() => {
     if (!open || editingBook) return;
     const q = searchQuery.trim();
     if (q.length < 2) {
       setSearchResults([]);
+      setSearching(false);
+      return;
+    }
+
+    const cached = searchCacheRef.current.get(q);
+    if (cached) {
+      setSearchResults(cached);
+      setShowDropdown(true);
       setSearching(false);
       return;
     }
@@ -122,7 +139,9 @@ export function BookFormModal({
         );
         if (!res.ok) throw new Error("Search failed");
         const data = (await res.json()) as { results?: SearchBookResult[] };
-        setSearchResults(data.results || []);
+        const items = data.results || [];
+        searchCacheRef.current.set(q, items);
+        setSearchResults(items);
         setShowDropdown(true);
       } catch (err) {
         if ((err as Error).name !== "AbortError") {
@@ -131,10 +150,35 @@ export function BookFormModal({
       } finally {
         setSearching(false);
       }
-    }, 320);
+    }, 180);
 
     return () => clearTimeout(timer);
   }, [searchQuery, open, editingBook]);
+
+  const detectGenreInBackground = async (bookTitle: string, bookAuthor: string) => {
+    if (!bookTitle.trim()) return;
+    genreAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    genreAbortRef.current = ctrl;
+    setDetectingGenre(true);
+
+    try {
+      const params = new URLSearchParams({ title: bookTitle.trim() });
+      if (bookAuthor.trim()) params.set("author", bookAuthor.trim());
+      const res = await fetch(`/api/books/genre?${params.toString()}`, {
+        signal: ctrl.signal,
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { genre?: string | null };
+      if (data.genre) {
+        setGenre(data.genre);
+      }
+    } catch {
+      // Ignore abort / network errors
+    } finally {
+      setDetectingGenre(false);
+    }
+  };
 
   if (!open) return null;
 
@@ -145,6 +189,12 @@ export function BookFormModal({
     if (item.libbyId) {
       setLibbyId(item.libbyId);
       setSource("libby");
+    }
+    if (item.genre) {
+      setGenre(item.genre);
+    } else {
+      setGenre(null);
+      void detectGenreInBackground(item.title, item.author);
     }
     setSearchQuery("");
     setShowDropdown(false);
@@ -164,6 +214,7 @@ export function BookFormModal({
         {
           title: title.trim(),
           author: author.trim(),
+          genre,
           coverUrl,
           rating: status === "want_to_read" ? null : rating,
           status,
@@ -179,11 +230,11 @@ export function BookFormModal({
       console.error("Book save failed:", err);
       const code = (err as { code?: string })?.code || "";
       if (code === "permission-denied") {
-        setError("אין הרשאת שמירה לחשבון זה. נסי להתנתק ולהתחבר מחדש.");
+        setError("אין הרשאת שמירה לחשבון זה. נסה/י להתנתק ולהתחבר מחדש.");
       } else if (err instanceof Error && err.message) {
         setError(`שגיאה בשמירת הספר: ${err.message}`);
       } else {
-        setError("שגיאה בשמירת הספר. נסי שוב.");
+        setError("שגיאה בשמירת הספר. נסה/י שוב.");
       }
     } finally {
       setSaving(false);
@@ -239,7 +290,7 @@ export function BookFormModal({
             <div className="space-y-2 relative">
               <label className="text-xs font-semibold text-[#6C6259] flex items-center gap-1.5">
                 <Search className="w-3.5 h-3.5 text-[#B85038]" />
-                חיפוש מהיר (השלמה אוטומטית + כריכה)
+                חיפוש מהיר (ממלא אוטומטית שם, מחבר, כריכה וז&apos;אנר)
               </label>
               <div className="relative">
                 <input
@@ -249,7 +300,7 @@ export function BookFormModal({
                   onFocus={() => {
                     if (searchResults.length > 0) setShowDropdown(true);
                   }}
-                  placeholder="הקלידי שם ספר או סופר בעברית..."
+                  placeholder="הקלד/י שם ספר או מחבר בעברית..."
                   className="w-full h-11 pr-10 pl-10 rounded-xl bg-white border border-[#DED3C3] focus:border-[#B85038] focus:ring-2 focus:ring-[#B85038]/15 outline-none text-sm"
                 />
                 <Search className="w-4 h-4 text-[#9B8F82] absolute right-3.5 top-3.5" />
@@ -280,18 +331,25 @@ export function BookFormModal({
                         <p className="text-xs text-[#6C6259] truncate">
                           {item.author || "מחבר לא צוין"}
                         </p>
-                        {item.source === "libby" ? (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#285D4D] bg-[#285D4D]/10 px-2 py-0.5 rounded-full mt-1">
-                            קיים בליבי בית אריאלה
-                            {item.libbyAvailable ? " · זמין!" : ""}
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#6C6259] bg-[#F4EFE7] px-2 py-0.5 rounded-full mt-1">
-                            {item.source === "steimatzky"
-                              ? "קטלוג ספרים בעברית"
-                              : "מאגר סימניה"}
-                          </span>
-                        )}
+                        <div className="flex items-center gap-1.5 flex-wrap mt-1">
+                          {item.source === "libby" ? (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#285D4D] bg-[#285D4D]/10 px-2 py-0.5 rounded-full">
+                              קיים בליבי בית אריאלה
+                              {item.libbyAvailable ? " · זמין!" : ""}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#6C6259] bg-[#F4EFE7] px-2 py-0.5 rounded-full">
+                              {item.source === "steimatzky"
+                                ? "קטלוג ספרים בעברית"
+                                : "מאגר סימניה"}
+                            </span>
+                          )}
+                          {item.genre && (
+                            <span className="text-[10px] font-medium text-[#B85038] bg-[#B85038]/10 px-2 py-0.5 rounded-full">
+                              {item.genre}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </button>
                   ))}
@@ -303,7 +361,7 @@ export function BookFormModal({
                 searchQuery.trim().length >= 2 &&
                 searchResults.length === 0 && (
                   <p className="text-xs text-[#6C6259] px-1">
-                    לא נמצאו תוצאות אוטומטיות — אפשר פשוט להזין את השם ידנית למטה.
+                    לא נמצאו תוצאות אוטומטיות — אפשר פשוט להזין את הפרטים ידנית למטה.
                   </p>
                 )}
             </div>
@@ -346,6 +404,51 @@ export function BookFormModal({
             </div>
           </div>
 
+          {/* Genre Picker (auto-filled or selectable) */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="text-sm font-medium text-[#231F1D] flex items-center gap-1.5">
+                <Tag className="w-3.5 h-3.5 text-[#B85038]" />
+                ז&apos;אנר
+                {detectingGenre && (
+                  <span className="text-[11px] font-normal text-[#B85038] inline-flex items-center gap-1">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    מזהה אוטומטית...
+                  </span>
+                )}
+              </label>
+              {title.trim().length >= 2 && !detectingGenre && (
+                <button
+                  type="button"
+                  onClick={() => void detectGenreInBackground(title, author)}
+                  className="text-[11px] font-semibold text-[#B85038] hover:underline inline-flex items-center gap-1"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  זהה ז&apos;אנר אוטומטית
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {BOOK_GENRES.map((g) => {
+                const active = genre === g;
+                return (
+                  <button
+                    key={g}
+                    type="button"
+                    onClick={() => setGenre(active ? null : g)}
+                    className={`px-3 py-1.5 rounded-full text-xs font-medium transition-all ${
+                      active
+                        ? "bg-[#B85038] text-white shadow-xs"
+                        : "bg-white text-[#524942] border border-[#EAE1D4] hover:bg-[#F4EFE7]"
+                    }`}
+                  >
+                    {g}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Status */}
           <div className="space-y-2">
             <label className="text-sm font-medium text-[#231F1D]">סטטוס</label>
@@ -377,7 +480,7 @@ export function BookFormModal({
           {/* Source (e-vrit / Libby / Print) */}
           <div className="space-y-2">
             <label className="text-sm font-medium text-[#231F1D]">
-              איפה קראת / מתכננת לקרוא?
+              איפה קראת / מתכנן/ת לקרוא?
             </label>
             <div className="grid grid-cols-4 gap-2">
               {SOURCE_OPTIONS.map((opt) => (
@@ -416,7 +519,7 @@ export function BookFormModal({
               rows={2}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="מה אהבת או פחות אהבת? (למשל: דמויות נהדרות, סוף מפתיע, קצת איטי בהתחלה...)"
+              placeholder="מה אהבת או פחות התחברת? (למשל: דמויות נהדרות, סוף מפתיע, קצת איטי בהתחלה...)"
               className="w-full p-3 rounded-xl bg-white border border-[#DED3C3] focus:border-[#B85038] outline-none text-sm resize-none"
             />
           </div>
@@ -454,7 +557,7 @@ export function BookFormModal({
               ) : (
                 <Check className="w-4 h-4" />
               )}
-              {editingBook ? "שמור שינויים" : "הוסף לספרייה"}
+              {editingBook ? "שמירת שינויים" : "הוספה לספרייה"}
             </button>
 
             {editingBook && onDelete && (

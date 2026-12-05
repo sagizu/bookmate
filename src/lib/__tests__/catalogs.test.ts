@@ -5,6 +5,8 @@ import {
   buildLibbySearchUrl,
   cleanHebrewTitle,
   decodeHtmlEntities,
+  mapGenreTextToCanonical,
+  mapOverdriveSubjectsToGenre,
   mergeAndRankSearchResults,
   normalizeHebrew,
   parseSimaniaMetaDescription,
@@ -156,5 +158,26 @@ describe("HTML parsers for Steimatzky and Simania", () => {
       author: "דויד גרוסמן",
       source: "simania",
     });
+  });
+});
+
+describe("genre mapping helpers", () => {
+  it("maps OverDrive English subjects into canonical Hebrew genres", () => {
+    expect(mapOverdriveSubjectsToGenre([{ name: "Thriller" }, { name: "Fiction" }])).toBe(
+      "מתח ומסתורין"
+    );
+    expect(mapOverdriveSubjectsToGenre([{ name: "Romance" }])).toBe("רומן רומנטי");
+    expect(mapOverdriveSubjectsToGenre([{ name: "Fiction" }, { name: "Literature" }])).toBe(
+      "פרוזה ודרמה"
+    );
+    expect(mapOverdriveSubjectsToGenre([{ name: "Fantasy" }])).toBe("מדע בדיוני ופנטזיה");
+    expect(mapOverdriveSubjectsToGenre([])).toBeNull();
+  });
+
+  it("maps Hebrew/AI genre strings into canonical genres", () => {
+    expect(mapGenreTextToCanonical("רומן רומנטי")).toBe("רומן רומנטי");
+    expect(mapGenreTextToCanonical("מתח פסיכולוגי")).toBe("מתח ומסתורין");
+    expect(mapGenreTextToCanonical("ספרות עיון ופסיכולוגיה")).toBe("עיון ופסיכולוגיה");
+    expect(mapGenreTextToCanonical("")).toBeNull();
   });
 });

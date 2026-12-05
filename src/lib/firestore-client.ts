@@ -41,6 +41,7 @@ export function sanitizeHttpUrl(url: string | null | undefined): string | null {
 export interface BookWriteInput {
   title: string;
   author: string;
+  genre?: string | null;
   coverUrl: string | null;
   rating: number | null;
   status: BookStatus;
@@ -80,6 +81,7 @@ export function normalizeBookPayload(input: BookWriteInput) {
   return {
     title,
     author: input.author.trim().slice(0, 200),
+    genre: input.genre ? input.genre.trim().slice(0, 60) || null : null,
     coverUrl: sanitizeHttpUrl(input.coverUrl),
     rating,
     status,
@@ -181,6 +183,7 @@ export function subscribeUserBooks(
           id: d.id,
           title: String(data.title || ""),
           author: String(data.author || ""),
+          genre: typeof data.genre === "string" ? data.genre : null,
           coverUrl: typeof data.coverUrl === "string" ? data.coverUrl : null,
           rating: typeof data.rating === "number" ? data.rating : null,
           status: (data.status as BookStatus) || "read",

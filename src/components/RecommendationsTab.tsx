@@ -69,6 +69,7 @@ export function RecommendationsTab({
           books: books.map((b) => ({
             title: b.title,
             author: b.author,
+            genre: b.genre,
             rating: b.rating,
             status: b.status,
             notes: b.notes,
@@ -127,8 +128,8 @@ export function RecommendationsTab({
             </h2>
             <p className="text-xs text-[#6C6259] mt-1">
               {ratedCount > 0
-                ? `ה-AI מנתח ${ratedCount} ספרים שדירגת (כולל הערות וציונים נמוכים) ובודק זמינות בעברית ובליבי בית אריאלה.`
-                : "בחרי מצב רוח לקבלת המלצות מעולות בעברית (ככל שתדרגי יותר ספרים בספרייה, ההמלצות יהיו מדויקות יותר)."}
+                ? `ה-AI מנתח ${ratedCount} ספרים שדירגת (כולל ז'אנרים, הערות וציונים) ובודק זמינות בעברית ובליבי בית אריאלה.`
+                : "בחר/י מצב רוח לקבלת המלצות מעולות בעברית (ככל שתדרג/י יותר ספרים בספרייה, ההמלצות יהיו מדויקות יותר)."}
             </p>
           </div>
         </div>
@@ -369,7 +370,7 @@ export function RecommendationsTab({
                     ) : (
                       <>
                         <BookmarkPlus className="w-3.5 h-3.5 text-[#B85038]" />
-                        שמור ל&ldquo;רוצה לקרוא&rdquo;
+                        שמירה ל&ldquo;רוצה לקרוא&rdquo;
                       </>
                     )}
                   </button>

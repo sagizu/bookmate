@@ -2,10 +2,26 @@ export type BookStatus = "read" | "reading" | "want_to_read";
 
 export type BookSource = "evrit" | "libby" | "print" | "other";
 
+export const BOOK_GENRES = [
+  "פרוזה ודרמה",
+  "מתח ומסתורין",
+  "רומן רומנטי",
+  "מדע בדיוני ופנטזיה",
+  "רומן היסטורי",
+  "עיון ופסיכולוגיה",
+  "ביוגרפיה וזיכרונות",
+  "הומור וקליל",
+  "נוער וילדים",
+  "אחר",
+] as const;
+
+export type BookGenre = (typeof BOOK_GENRES)[number];
+
 export interface Book {
   id: string;
   title: string;
   author: string;
+  genre: string | null;
   coverUrl: string | null;
   rating: number | null; // 1..10
   status: BookStatus;
@@ -44,6 +60,7 @@ export interface SearchBookResult {
   id: string;
   title: string;
   author: string;
+  genre?: string | null;
   coverUrl: string | null;
   source: "libby" | "steimatzky" | "simania" | "google_books";
   libbyId?: string | null;

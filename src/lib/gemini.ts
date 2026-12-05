@@ -2,14 +2,20 @@ import { GoogleGenAI, Type } from "@google/genai";
 import {
   buildDefaultEvritAvailability,
   buildEvritSearchUrl,
+  mapGenreTextToCanonical,
   normalizeHebrew,
   verifyLibbyBook,
 } from "@/lib/catalogs";
-import type { EvritAvailability, RecommendationItem } from "@/types/book";
+import {
+  BOOK_GENRES,
+  type EvritAvailability,
+  type RecommendationItem,
+} from "@/types/book";
 
 export interface LibraryBookInput {
   title: string;
   author: string;
+  genre?: string | null;
   rating: number | null;
   status: "read" | "reading" | "want_to_read";
   notes?: string;
@@ -85,9 +91,12 @@ function formatBooksSection(
 ): string {
   if (books.length === 0) return "";
   const lines = books.map((b) => {
+    const genrePart = b.genre?.trim() ? ` (${b.genre.trim()})` : "";
     const ratingPart = b.rating ? ` [ציון: ${b.rating}/10]` : "";
-    const notePart = b.notes?.trim() ? ` — הערה: "${b.notes.trim().slice(0, 140)}"` : "";
-    return `- "${b.title}" מאת ${b.author || "לא צוין"}${ratingPart}${notePart}`;
+    const notePart = b.notes?.trim()
+      ? ` — הערה: "${b.notes.trim().slice(0, 140)}"`
+      : "";
+    return `- "${b.title}" מאת ${b.author || "לא צוין"}${genrePart}${ratingPart}${notePart}`;
   });
   return `### ${label}:\n${lines.join("\n")}\n`;
 }
@@ -219,12 +228,12 @@ export async function generateRecommendations(
   ];
 
   const tasteProfile = [
-    formatBooksSection("אהבה מאוד (ציון 9-10 — אלה ספרי המופת שלה)", loved),
-    formatBooksSection("אהבה (ציון 7-8)", liked),
-    formatBooksSection("אהבה בינונית (ציון 6)", neutral),
-    formatBooksSection("פחות התחברה (ציון 1-5 — להימנע מהסגנון הזה!)", disliked),
-    formatBooksSection("קראה ללא ציון", unratedRead),
-    formatBooksSection("קוראת כרגע", currentlyReading),
+    formatBooksSection("אהב/ה מאוד (ציון 9-10 — ספרי מופת אישיים)", loved),
+    formatBooksSection("אהב/ה (ציון 7-8)", liked),
+    formatBooksSection("אהב/ה במידה בינונית (ציון 6)", neutral),
+    formatBooksSection("פחות התחבר/ה (ציון 1-5 — להימנע מהסגנון הזה!)", disliked),
+    formatBooksSection("נקרא ללא ציון", unratedRead),
+    formatBooksSection("קורא/ת כרגע", currentlyReading),
     formatBooksSection("כבר ברשימת 'רוצה לקרוא'", wantToRead),
   ]
     .filter(Boolean)
@@ -233,24 +242,25 @@ export async function generateRecommendations(
   const hasLibrary = input.books.length > 0;
 
   const systemPrompt = `אתה מומחה ספרות עברית ומתורגמת בישראל, שמכיר לעומק את הקטלוג של אפליקציית "עברית" (e-vrit.co.il) ושל "ליבי" (הספרייה הדיגיטלית הישראלית / בית אריאלה).
-המטרה שלך: להמליץ למשתמשת על 9 ספרים אמיתיים שפורסמו **בעברית בישראל** (מקור או תרגום מוכר ורשמי לעברית) ומתאימים במדויק לטעם שלה.
+המטרה שלך: להמליץ למשתמש/ת על 9 ספרים אמיתיים שפורסמו **בעברית בישראל** (מקור או תרגום מוכר ורשמי לעברית) ומתאימים במדויק לטעם האישי.
 
 כללי ברזל:
 1. אך ורק ספרים אמיתיים שיצאו לאור בעברית בישראל (ספרים שמוכרים וזמינים לרוב ב"עברית" ובספרייה הדיגיטלית הישראלית/ליבי). לעולם אל תמציא שמות תרגום בעברית לספר שלא תורגם רשמית.
-2. אסור להמליץ על שום ספר שמופיע ברשימת החסימה (ספרים שכבר קראה, קוראת, ברשימת הקריאה או שסימנה "לא מעניין").
+2. אסור להמליץ על שום ספר שמופיע ברשימת החסימה (ספרים שכבר נקראו, בקריאה, ברשימת הקריאה או שסומנו "לא מעניין").
 3. תן גיוון — לא להמליץ על אותו סופר יותר מפעם אחת.
-4. לכל ספר, כתוב נימוק אישי מדויק בעברית (2 משפטים) שמסביר למה היא תאהב אותו תוך התייחסות ישירה לספרים שהיא דירגה גבוה (ולמה הוא נמנע ממה שדירגה נמוך).
-5. כתוב את שם הספר ושם המחבר בעברית מדויקת בדיוק כפי שהספר מופיע בחנויות הספרים בישראל (בלי להוסיף שם באנגלית בסוגריים).`;
+4. לכל ספר, כתוב נימוק אישי מדויק בעברית (2 משפטים, בניסוח ניטרלי מגדרית שמתאים גם לגבר וגם לאישה) שמסביר למה הספר מתאים תוך התייחסות ישירה לספרים שדורגו גבוה.
+5. כתוב את שם הספר ושם המחבר בעברית מדויקת בדיוק כפי שהספר מופיע בחנויות הספרים בישראל (בלי להוסיף שם באנגלית בסוגריים).
+6. בחר את שדה genre מתוך הרשימה הבאה בלבד: ${BOOK_GENRES.join(" | ")}.`;
 
   const userPrompt = `${
     hasLibrary
-      ? `הנה פרופיל הקריאה האישי שלה:\n${tasteProfile}`
-      : "המשתמשת עדיין לא הזינה ספרים בספרייה, אז המלץ על 9 ספרים מעולים, אהובים ומוערכים בעברית שמתאימים בדיוק לסגנון המבוקש."
+      ? `הנה פרופיל הקריאה האישי:\n${tasteProfile}`
+      : "הספרייה עדיין ריקה, אז המלץ על 9 ספרים מעולים, אהובים ומוערכים בעברית שמתאימים בדיוק לסגנון המבוקש."
   }
 
 ### הסגנון / מצב הרוח המבוקש עכשיו:
 - סגנון נבחר: ${input.moodLabel} (${input.moodPromptHint})
-${input.customNote?.trim() ? `- בקשה נוספת מהמשתמשת: "${input.customNote.trim()}"` : ""}
+${input.customNote?.trim() ? `- בקשה נוספת: "${input.customNote.trim()}"` : ""}
 
 ### רשימת חסימה (אסור להמליץ על אף אחד מהספרים הבאים):
 ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "אין עדיין"}
@@ -344,7 +354,7 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
     return {
       title: c.title.trim(),
       author: c.author.trim(),
-      genre: c.genre.trim(),
+      genre: mapGenreTextToCanonical(c.genre) || c.genre.trim(),
       shortSynopsis: c.shortSynopsis.trim(),
       reason: c.reason.trim(),
       basedOn: Array.isArray(c.basedOn) ? c.basedOn.slice(0, 3) : [],

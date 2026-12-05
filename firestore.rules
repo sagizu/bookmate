@@ -60,6 +60,7 @@ rules_version = '2';
 //   - rating: int | null (optional/nullable, integer 1..10)
 //   - status: string (required, enum: 'read' | 'reading' | 'want_to_read')
 //   - notes: string (required, 0..2000 chars) - personal notes / review
+//   - genre: string | null (optional/nullable, <= 60 chars) - book genre
 //   - source: string | null (optional/nullable, enum: 'evrit' | 'libby' | 'print' | 'other')
 //   - libbyId: string | null (optional/nullable, <= 100 chars) - external Libby identifier
 //   - finishedAt: string | null (optional/nullable, <= 30 chars) - completion date string
@@ -218,7 +219,7 @@ service cloud.firestore {
     function isValidBook(data) {
       return hasOnlyAllowedFields([
                'title', 'author', 'coverUrl', 'rating', 'status',
-               'notes', 'source', 'libbyId', 'finishedAt',
+               'notes', 'genre', 'source', 'libbyId', 'finishedAt',
                'createdAt', 'updatedAt'
              ]) &&
              hasRequiredFields(['title', 'author', 'status', 'notes', 'createdAt', 'updatedAt']) &&
@@ -231,6 +232,7 @@ service cloud.firestore {
              data.status is string &&
              data.status in ['read', 'reading', 'want_to_read'] &&
              isStringInRange(data.notes, 0, 2000) &&
+             isValidOptionalNullableString(data, 'genre', 60) &&
              (!('source' in data) ||
               data.source == null ||
               (data.source is string && data.source in ['evrit', 'libby', 'print', 'other'])) &&

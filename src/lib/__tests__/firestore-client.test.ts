@@ -24,6 +24,7 @@ describe("normalizeBookPayload (matches firestore.rules constraints)", () => {
     const result = normalizeBookPayload({
       title: "  סיפור מצחיק  ",
       author: "",
+      genre: "  רומן רומנטי ",
       coverUrl: null,
       rating: 9,
       status: "read",
@@ -36,6 +37,7 @@ describe("normalizeBookPayload (matches firestore.rules constraints)", () => {
     expect(result).toEqual({
       title: "סיפור מצחיק",
       author: "",
+      genre: "רומן רומנטי",
       coverUrl: null,
       rating: 9,
       status: "read",

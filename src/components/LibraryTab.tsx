@@ -7,6 +7,7 @@ import {
   Plus,
   Search,
   Star,
+  Tag,
   Users,
   BookmarkPlus,
   Sparkles,
@@ -36,7 +37,7 @@ const SOURCE_LABELS: Record<string, { text: string; className: string }> = {
 
 const STATUS_LABELS: Record<BookStatus, string> = {
   read: "קראתי",
-  reading: "קוראת עכשיו",
+  reading: "קורא/ת עכשיו",
   want_to_read: "רוצה לקרוא",
 };
 
@@ -53,6 +54,7 @@ export function LibraryTab({
   onGoToRecommend,
 }: LibraryTabProps) {
   const [statusFilter, setStatusFilter] = useState<BookStatus | "all">("all");
+  const [genreFilter, setGenreFilter] = useState<string>("all");
   const [searchText, setSearchText] = useState("");
   const [sortBy, setSortBy] = useState<"recent" | "rating" | "title">("recent");
 
@@ -72,14 +74,27 @@ export function LibraryTab({
     return { readCount: readBooks.length, avg, wantCount };
   }, [books]);
 
+  // Distinct genres present in this library with counts
+  const availableGenres = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const b of books) {
+      if (b.genre) {
+        counts.set(b.genre, (counts.get(b.genre) || 0) + 1);
+      }
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  }, [books]);
+
   const filteredBooks = useMemo(() => {
     const q = searchText.trim().toLowerCase();
     const list = books.filter((b) => {
       if (statusFilter !== "all" && b.status !== statusFilter) return false;
+      if (genreFilter !== "all" && b.genre !== genreFilter) return false;
       if (!q) return true;
       return (
         b.title.toLowerCase().includes(q) ||
         b.author.toLowerCase().includes(q) ||
+        (b.genre || "").toLowerCase().includes(q) ||
         b.notes.toLowerCase().includes(q)
       );
     });
@@ -93,7 +108,7 @@ export function LibraryTab({
       }
       return b.updatedAt.getTime() - a.updatedAt.getTime();
     });
-  }, [books, statusFilter, searchText, sortBy]);
+  }, [books, statusFilter, genreFilter, searchText, sortBy]);
 
   return (
     <div className="space-y-4">
@@ -108,14 +123,19 @@ export function LibraryTab({
               <button
                 key={p.uid}
                 type="button"
-                onClick={() => onSelectViewingUid(p.uid)}
+                onClick={() => {
+                  setGenreFilter("all");
+                  onSelectViewingUid(p.uid);
+                }}
                 className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all ${
                   active
                     ? "bg-[#231F1D] text-white shadow-sm"
                     : "bg-white text-[#524942] border border-[#EAE1D4] hover:bg-[#F4EFE7]"
                 }`}
               >
-                {isMe ? "הספרייה שלי" : `הספרייה של ${p.displayName.split(" ")[0]}`}
+                {isMe
+                  ? "הספרייה שלי"
+                  : `הספרייה של ${p.displayName.split(" ")[0]}`}
               </button>
             );
           })}
@@ -132,7 +152,7 @@ export function LibraryTab({
             onClick={() => onSelectViewingUid(currentUid)}
             className="font-semibold underline"
           >
-            חזור לשלי
+            חזרה לשלי
           </button>
         </div>
       )}
@@ -160,12 +180,13 @@ export function LibraryTab({
 
       {/* Filter & Search Bar */}
       <div className="space-y-2.5">
+        {/* Status pills */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
           {(
             [
               ["all", `הכל (${books.length})`],
               ["read", "קראתי"],
-              ["reading", "קוראת עכשיו"],
+              ["reading", "קורא/ת עכשיו"],
               ["want_to_read", "רוצה לקרוא"],
             ] as const
           ).map(([val, label]) => (
@@ -184,13 +205,47 @@ export function LibraryTab({
           ))}
         </div>
 
+        {/* Genre filter pills (shown dynamically when books have genres) */}
+        {availableGenres.length > 0 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <Tag className="w-3.5 h-3.5 text-[#9B8F82] shrink-0" />
+            <button
+              type="button"
+              onClick={() => setGenreFilter("all")}
+              className={`px-3 py-1 rounded-full text-[11px] font-medium whitespace-nowrap transition-colors ${
+                genreFilter === "all"
+                  ? "bg-[#231F1D] text-white"
+                  : "bg-white text-[#524942] border border-[#EAE1D4]"
+              }`}
+            >
+              כל הז&apos;אנרים
+            </button>
+            {availableGenres.map(([genreName, count]) => (
+              <button
+                key={genreName}
+                type="button"
+                onClick={() =>
+                  setGenreFilter(genreFilter === genreName ? "all" : genreName)
+                }
+                className={`px-3 py-1 rounded-full text-[11px] font-medium whitespace-nowrap transition-colors ${
+                  genreFilter === genreName
+                    ? "bg-[#231F1D] text-white"
+                    : "bg-white text-[#524942] border border-[#EAE1D4]"
+                }`}
+              >
+                {genreName} ({count})
+              </button>
+            ))}
+          </div>
+        )}
+
         <div className="flex gap-2">
           <div className="relative flex-1">
             <input
               type="text"
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
-              placeholder="חפש בספרייה לפי ספר, סופר או הערה..."
+              placeholder="חיפוש בספרייה לפי ספר, מחבר, ז'אנר או הערה..."
               className="w-full h-10 pr-9 pl-3 rounded-xl bg-white border border-[#EAE1D4] focus:border-[#B85038] outline-none text-xs"
             />
             <Search className="w-4 h-4 text-[#9B8F82] absolute right-3 top-3" />
@@ -233,8 +288,8 @@ export function LibraryTab({
             </p>
             <p className="text-xs text-[#6C6259] mt-1">
               {books.length === 0
-                ? "הוסיפי כמה ספרים שקראת עם ציון 1–10 כדי שה-AI ילמד את הטעם שלך."
-                : "נסי לשנות את הסינון או מילת החיפוש."}
+                ? "הוסף/י כמה ספרים שקראת עם ציון 1–10 כדי שה-AI ילמד את הטעם שלך."
+                : "נסה/י לשנות את הסינון או מילת החיפוש."}
             </p>
           </div>
           {isViewingSelf && books.length === 0 && (
@@ -253,7 +308,7 @@ export function LibraryTab({
                 className="px-4 py-2.5 rounded-xl bg-[#FAF7F2] text-[#231F1D] border border-[#EAE1D4] text-xs font-semibold inline-flex items-center gap-1.5"
               >
                 <Sparkles className="w-4 h-4 text-[#D98A2B]" />
-                קבל המלצות AI
+                קבלת המלצות AI
               </button>
             </div>
           )}
@@ -324,6 +379,11 @@ export function LibraryTab({
                       <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#F4EFE7] text-[#524942]">
                         {STATUS_LABELS[book.status]}
                       </span>
+                      {book.genre && (
+                        <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#B85038]/10 text-[#973D28]">
+                          {book.genre}
+                        </span>
+                      )}
                       {srcBadge && (
                         <span
                           className={`text-[10px] font-medium px-2 py-0.5 rounded-full ${srcBadge.className}`}
@@ -343,7 +403,7 @@ export function LibraryTab({
                         className="text-[11px] font-semibold text-[#B85038] bg-[#B85038]/10 hover:bg-[#B85038]/15 px-2.5 py-1 rounded-lg inline-flex items-center gap-1"
                       >
                         <BookmarkPlus className="w-3.5 h-3.5" />
-                        שמור לי
+                        שמירה אצלי
                       </button>
                     ) : book.status === "want_to_read" ? (
                       <div
