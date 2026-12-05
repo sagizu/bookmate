@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   linkWithPopup,
   onAuthStateChanged,
@@ -86,7 +86,8 @@ export function BookMateApp() {
 
       if (nextUser) {
         setViewingUid(nextUser.uid);
-        const guest = nextUser.isAnonymous || !nextUser.email;
+        const guest =
+          nextUser.isAnonymous || !nextUser.email || !nextUser.emailVerified;
         const householdMember = guest
           ? false
           : await checkIsHouseholdMember(
@@ -99,10 +100,10 @@ export function BookMateApp() {
           await upsertUserProfile({
             uid: nextUser.uid,
             displayName: guest
-              ? "אורח"
+              ? "אורח/ת"
               : nextUser.displayName ||
                 nextUser.email?.split("@")[0] ||
-                "קורא",
+                "קורא/ת",
             email: guest ? null : nextUser.email,
             photoURL: guest ? null : nextUser.photoURL,
             isGuest: guest,
@@ -207,11 +208,11 @@ export function BookMateApp() {
           await signInWithRedirect(auth, googleProvider);
           return;
         } catch {
-          setAuthError("לא ניתן לפתוח חלון התחברות. נסה/י שוב.");
+          setAuthError("לא ניתן לפתוח חלון התחברות. אפשר לנסות שוב.");
         }
       } else if (code !== "auth/popup-closed-by-user") {
         setAuthError(
-          `שגיאה בהתחברות עם Google (${code || "unknown"}). אפשר גם להמשיך כאורח.`
+          `שגיאה בהתחברות עם Google (${code || "unknown"}). אפשר גם להמשיך ללא התחברות.`
         );
       }
     } finally {
@@ -227,7 +228,7 @@ export function BookMateApp() {
       showToast("נכנסת במצב אורח — אפשר להתחיל להוסיף ספרים!");
     } catch (err) {
       console.error("Guest sign-in error:", err);
-      setAuthError("לא הצלחנו לפתוח מצב אורח כרגע. נסה שוב.");
+      setAuthError("לא הצלחנו לפתוח מצב אורח כרגע. אפשר לנסות שוב.");
     } finally {
       setSigningIn(null);
     }
@@ -242,14 +243,24 @@ export function BookMateApp() {
     } catch (err) {
       const code = (err as { code?: string })?.code || "";
       if (code === "auth/credential-already-in-use") {
-        // Account already exists -> switch to it cleanly
-        await signInWithPopup(auth, googleProvider);
-        showToast("התחברת לחשבון ה-Google הקיים שלך.");
+        try {
+          await signInWithPopup(auth, googleProvider);
+          showToast("התחברת לחשבון ה-Google הקיים שלך.");
+        } catch {
+          showToast("לא ניתן היה להתחבר כרגע. אפשר לנסות שוב.");
+        }
       } else if (code !== "auth/popup-closed-by-user") {
-        showToast("לא ניתן היה לחבר כרגע. נסה שוב.");
+        showToast("לא ניתן היה לחבר כרגע. אפשר לנסות שוב.");
       }
     }
   };
+
+  const handleCloseForm = useCallback(() => setFormOpen(false), []);
+  const handleCloseSettings = useCallback(() => setSettingsOpen(false), []);
+  const getIdToken = useCallback(
+    () => (user ? user.getIdToken() : Promise.resolve("")),
+    [user]
+  );
 
   const handleShareApp = async () => {
     const shareUrl =
@@ -436,7 +447,7 @@ export function BookMateApp() {
               ) : (
                 <UserRound className="w-4 h-4 text-[#B85038]" />
               )}
-              המשך כאורח (ללא התחברות)
+              המשך ללא התחברות (מצב אורח)
             </button>
           </div>
 
@@ -455,7 +466,7 @@ export function BookMateApp() {
     );
   }
 
-  const isGuest = user.isAnonymous || !user.email;
+  const isGuest = user.isAnonymous || !user.email || !user.emailVerified;
 
   return (
     <div className="min-h-dvh flex flex-col max-w-2xl mx-auto">
@@ -482,12 +493,12 @@ export function BookMateApp() {
             <button
               type="button"
               onClick={handleShareApp}
-              aria-label="שתף את האפליקציה"
-              title="שתף לחברים"
+              aria-label="שיתוף האפליקציה"
+              title="שיתוף עם חברים"
               className="h-10 px-3 rounded-xl bg-white border border-[#EAE1D4] hover:bg-[#F4EFE7] flex items-center gap-1.5 text-xs font-semibold text-[#524942] transition-colors"
             >
               <Share2 className="w-4 h-4 text-[#B85038]" />
-              <span className="hidden sm:inline">שתף</span>
+              <span className="hidden sm:inline">שיתוף</span>
             </button>
 
             <button
@@ -527,7 +538,7 @@ export function BookMateApp() {
           <RecommendationsTab
             books={myBooks}
             dismissed={dismissed}
-            getIdToken={() => user.getIdToken()}
+            getIdToken={getIdToken}
             onSaveWantToRead={handleSaveRecommendation}
             onDismissItem={handleDismissRecommendation}
           />
@@ -535,7 +546,7 @@ export function BookMateApp() {
           <StatsTab
             books={myBooks}
             userName={
-              isGuest ? "אורח" : user.displayName || user.email || "קורא/ת"
+              isGuest ? "מצב אורח" : user.displayName || user.email || "קורא/ת"
             }
             onEditBook={(book) => {
               setEditingBook(book);
@@ -573,7 +584,7 @@ export function BookMateApp() {
             className="h-11 mx-1 rounded-2xl bg-[#B85038] hover:bg-[#973D28] text-white font-semibold text-xs inline-flex items-center justify-center gap-1 shadow-sm active:scale-95 transition-all"
           >
             <Plus className="w-4 h-4" />
-            <span>הוסף</span>
+            <span>הוספה</span>
           </button>
 
           <button
@@ -609,7 +620,8 @@ export function BookMateApp() {
         open={formOpen}
         editingBook={editingBook}
         existingBooks={myBooks}
-        onClose={() => setFormOpen(false)}
+        getIdToken={getIdToken}
+        onClose={handleCloseForm}
         onSave={handleSaveBook}
         onSaveSeries={handleSaveSeries}
         onDelete={handleDeleteBook}
@@ -618,9 +630,11 @@ export function BookMateApp() {
       <FamilySettingsModal
         open={settingsOpen}
         userEmail={user.email}
-        userName={user.displayName || user.email || "אורח"}
+        userName={user.displayName || user.email || "מצב אורח"}
         isGuest={isGuest}
-        onClose={() => setSettingsOpen(false)}
+        bookCount={myBooks.length}
+        householdProfiles={profiles}
+        onClose={handleCloseSettings}
         onSignOut={handleSignOut}
         onUpgradeToGoogle={handleUpgradeGuestToGoogle}
         onShareApp={handleShareApp}

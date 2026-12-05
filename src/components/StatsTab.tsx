@@ -143,12 +143,12 @@ export function StatsTab({
             className="px-3 py-2 rounded-xl bg-white border border-[#EAE1D4] hover:bg-[#FAF7F2] text-xs font-semibold text-[#B85038] inline-flex items-center gap-1.5 shrink-0"
           >
             <Share2 className="w-3.5 h-3.5" />
-            שתף סיכום
+            שיתוף סיכום
           </button>
         </div>
 
         {/* Year Pills */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
           <Calendar className="w-4 h-4 text-[#6C6259] shrink-0" />
           {stats.availableYears.map((yr) => (
             <button
@@ -193,7 +193,7 @@ export function StatsTab({
                 <button
                   type="button"
                   onClick={() => updateGoal(annualGoal - 1)}
-                  aria-label="הקטן יעד"
+                  aria-label="הקטנת יעד"
                   className="w-8 h-8 rounded-lg bg-[#FAF7F2] border border-[#DED3C3] font-bold text-sm"
                 >
                   −
@@ -205,13 +205,15 @@ export function StatsTab({
                   inputMode="numeric"
                   value={goalDraft}
                   onChange={(e) => setGoalDraft(e.target.value)}
-                  onBlur={commitGoalDraft}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") commitGoalDraft();
+                  }}
                   className="w-14 h-8 px-1 rounded-lg border border-[#DED3C3] text-[16px] sm:text-xs text-center font-semibold"
                 />
                 <button
                   type="button"
                   onClick={() => updateGoal(annualGoal + 1)}
-                  aria-label="הגדל יעד"
+                  aria-label="הגדלת יעד"
                   className="w-8 h-8 rounded-lg bg-[#FAF7F2] border border-[#DED3C3] font-bold text-sm"
                 >
                   +
@@ -230,7 +232,7 @@ export function StatsTab({
                 onClick={() => setEditingGoal(true)}
                 className="text-xs text-[#6C6259] hover:text-[#B85038] underline"
               >
-                שנה יעד ({annualGoal} ספרים)
+                עריכת יעד ({annualGoal} ספרים)
               </button>
             )}
           </div>
@@ -330,7 +332,7 @@ export function StatsTab({
               : `עדיין לא נרשמו ספרים שנקראו ב-${selectedYear}`}
           </p>
           <p className="text-xs text-[#6C6259]">
-            הוסף/י ספרים שסיימת לקרוא כדי לראות כאן גרפים, סה&quot;כ עמודים וז&apos;אנרים מובילים.
+            הוספת ספרים שנקראו תציג כאן גרפים, סה&quot;כ עמודים וז&apos;אנרים מובילים.
           </p>
           {selectedYear !== "all" && (
             <button
@@ -338,7 +340,7 @@ export function StatsTab({
               onClick={() => setSelectedYear("all")}
               className="text-xs font-semibold text-[#B85038] underline"
             >
-              עבור לסיכום כל הזמנים
+              מעבר לסיכום כל הזמנים
             </button>
           )}
         </div>

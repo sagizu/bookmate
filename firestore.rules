@@ -21,9 +21,13 @@ rules_version = '2';
 //      - Bootstrapped Owner: 'sagizu@gmail.com'
 //      - Household Members: Owner OR verified Google email present as
 //        lowercase document ID in `/allowedEmails/{emailId}`
-//      - Household members can list/get ONLY user profiles where
-//        `isHousehold == true` (client queries `where("isHousehold", "==", true)`)
-//        and read books of users whose `/users/{uid}` doc has `isHousehold == true`.
+//      - Household members can list ONLY user profiles where `isHousehold == true`
+//        (client queries `where("isHousehold", "==", true)`), and can get profiles
+//        or read books ONLY for users whose `/users/{uid}` doc has `isHousehold == true`
+//        AND whose email is still the owner or present in `/allowedEmails/{emailId}`.
+//      - When removing a member from `/allowedEmails`, the owner can also flip only
+//        `isHousehold` from `true` to `false` (plus `updatedAt`) on `/users/{uid}` so
+//        `allow list` drops the removed member immediately.
 //      - Even household members CANNOT read non-household friends' or guests'
 //        profiles or libraries.
 //
@@ -108,10 +112,15 @@ service cloud.firestore {
              request.auth.token.email_verified == true;
     }
 
+    // Bootstrapped household owner email (lowercase)
+    function ownerEmail() {
+      return 'sagizu@gmail.com';
+    }
+
     // Check if the caller is the bootstrapped household owner/admin
     function isOwner() {
       return isVerifiedGoogleUser() &&
-             request.auth.token.email.lower() == 'sagizu@gmail.com';
+             request.auth.token.email.lower() == ownerEmail();
     }
 
     // Check if the caller is an authorized household member (owner or allowlisted verified email)
@@ -121,10 +130,31 @@ service cloud.firestore {
               exists(/databases/$(database)/documents/allowedEmails/$(request.auth.token.email.lower())));
     }
 
-    // Check if a target user document exists and belongs to a verified household member
+    // Check if a user profile data map represents an active (non-revoked) household member
+    function isActiveHouseholdProfileData(userData) {
+      return userData.get('isHousehold', false) == true &&
+             ('email' in userData) &&
+             userData.email is string &&
+             isValidEmail(userData.email) &&
+             (userData.email.lower() == ownerEmail() ||
+              exists(/databases/$(database)/documents/allowedEmails/$(userData.email.lower())));
+    }
+
+    // Check if a target user document exists and belongs to an active household member
     function isHouseholdUserDoc(uid) {
       return exists(/databases/$(database)/documents/users/$(uid)) &&
-             get(/databases/$(database)/documents/users/$(uid)).data.get('isHousehold', false) == true;
+             isActiveHouseholdProfileData(
+               get(/databases/$(database)/documents/users/$(uid)).data
+             );
+    }
+
+    // Narrow owner-only revocation update: allows flipping `isHousehold` true -> false on removal
+    function isOwnerRevokingHousehold() {
+      return isOwner() &&
+             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isHousehold', 'updatedAt']) &&
+             resource.data.get('isHousehold', false) == true &&
+             request.resource.data.isHousehold == false &&
+             request.resource.data.updatedAt is timestamp;
     }
 
     // ===============================================================
@@ -159,9 +189,9 @@ service cloud.firestore {
              email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
     }
 
-    // Validate HTTP(S) URL format (blocks javascript:, data:, etc.)
+    // Validate HTTP(S) URL format (blocks javascript:, data:, whitespace/control chars)
     function isValidHttpUrl(url) {
-      return url is string && url.matches('^https?://.+$');
+      return url is string && url.matches('^https?://[^/\\s]+(/[^\\s]*)?$');
     }
 
     // Validate optional/nullable HTTP(S) URL field (allows absent, null, empty string, or http(s) URL)
@@ -290,20 +320,23 @@ service cloud.firestore {
 
     // User profiles:
     // - Every signed-in user (Google or Anonymous Guest) can read & write their own profile.
-    // - Household members can get/list ONLY profiles where `isHousehold == true`
-    //   (client queries `where("isHousehold", "==", true)`).
+    // - Household members can list profiles where `isHousehold == true`
+    //   (client queries `where("isHousehold", "==", true)`), and can get ONLY
+    //   active (non-revoked) household profiles.
+    // - Owner can narrowly revoke `isHousehold` (true -> false) when removing a member.
     // - Friends and guests can NEVER list users or read household profiles.
     match /users/{uid} {
       allow get: if isSelf(uid) ||
                     (isHouseholdMember() &&
                      resource != null &&
-                     resource.data.get('isHousehold', false) == true);
+                     isActiveHouseholdProfileData(resource.data));
       allow list: if isHouseholdMember() &&
                      resource.data.isHousehold == true;
       allow create: if isSelf(uid) &&
                        isValidUser(request.resource.data);
-      allow update: if isSelf(uid) &&
-                       isValidUser(request.resource.data);
+      allow update: if (isSelf(uid) &&
+                        isValidUser(request.resource.data)) ||
+                       isOwnerRevokingHousehold();
       allow delete: if false;
 
       // Personal book library:

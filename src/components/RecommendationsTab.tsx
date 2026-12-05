@@ -52,14 +52,21 @@ export function RecommendationsTab({
   const [savedTitles, setSavedTitles] = useState<Set<string>>(new Set());
   const [savingTitle, setSavingTitle] = useState<string | null>(null);
   const resultsRef = useRef<HTMLDivElement | null>(null);
+  const sessionSeenRef = useRef<string[]>([]);
 
   const ratedCount = books.filter(
     (b) => b.status === "read" && b.rating !== null
   ).length;
 
-  const handleRecommend = async (moodOverride?: MoodOption) => {
+  const handleRecommend = async (
+    moodOverride?: MoodOption,
+    isRefresh = false
+  ) => {
     const mood = moodOverride || selectedMood;
-    if (moodOverride) setSelectedMood(moodOverride);
+    if (moodOverride) {
+      setSelectedMood(moodOverride);
+      sessionSeenRef.current = [];
+    }
 
     setLoading(true);
     setError(null);
@@ -69,6 +76,9 @@ export function RecommendationsTab({
 
     try {
       const token = await getIdToken();
+      const excludeSession = isRefresh
+        ? sessionSeenRef.current.slice(-30)
+        : [];
       const res = await fetch("/api/recommend", {
         method: "POST",
         headers: {
@@ -79,6 +89,7 @@ export function RecommendationsTab({
           books: books.map((b) => ({
             title: b.title,
             author: b.author,
+            englishTitle: b.englishTitle,
             genre: b.genre,
             seriesName: b.seriesName,
             seriesOrder: b.seriesOrder,
@@ -90,11 +101,19 @@ export function RecommendationsTab({
             title: d.title,
             author: d.author,
           })),
+          excludeSession,
           moodLabel: mood.label,
           moodPromptHint: mood.promptHint,
           customNote: customNote.trim(),
         }),
       });
+
+      const contentType = res.headers.get("content-type") || "";
+      if (!contentType.includes("application/json")) {
+        throw new Error(
+          "יצירת ההמלצות לקחה יותר מדי זמן. אפשר לנסות שוב בעוד רגע."
+        );
+      }
 
       const data = (await res.json()) as {
         recommendations?: RecommendationItem[];
@@ -106,9 +125,16 @@ export function RecommendationsTab({
         throw new Error(data.error || "שגיאה בקבלת המלצות");
       }
 
-      setRecommendations(data.recommendations || []);
+      const nextRecs = data.recommendations || [];
+      setRecommendations(nextRecs);
       setModelUsed(data.modelUsed || null);
       setSavedTitles(new Set());
+      // Track shown titles so "רענון המלצות" returns fresh books!
+      const mergedSeen = [
+        ...sessionSeenRef.current,
+        ...nextRecs.map((r) => r.title),
+      ];
+      sessionSeenRef.current = [...new Set(mergedSeen)].slice(-30);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "לא הצלחנו ליצור המלצות כרגע."
@@ -125,7 +151,7 @@ export function RecommendationsTab({
       await onSaveWantToRead(item);
       setSavedTitles((prev) => new Set(prev).add(item.title));
     } catch {
-      setError("לא הצלחנו לשמור את הספר כרגע. נסה/י שוב.");
+      setError("לא הצלחנו לשמור את הספר כרגע. אפשר לנסות שוב.");
     } finally {
       setSavingTitle(null);
     }
@@ -138,7 +164,7 @@ export function RecommendationsTab({
       await onDismissItem(item);
     } catch {
       setRecommendations(prevList);
-      setError("לא הצלחנו לעדכן כרגע. נסה/י שוב.");
+      setError("לא הצלחנו לעדכן כרגע. אפשר לנסות שוב.");
     }
   };
 
@@ -154,8 +180,8 @@ export function RecommendationsTab({
             </h2>
             <p className="text-xs text-[#6C6259] mt-1">
               {ratedCount > 0
-                ? `ה-AI מנתח ${ratedCount} ספרים שדירגת (כולל ז'אנרים, הערות וציונים) ובודק זמינות בעברית ובליבי בית אריאלה.`
-                : "בחר/י מצב רוח לקבלת המלצות מעולות בעברית (ככל שתדרג/י יותר ספרים בספרייה, ההמלצות יהיו מדויקות יותר)."}
+                ? `ה-AI מנתח ${ratedCount} ספרים שדורגו (כולל ז'אנרים, הערות וציונים) ובודק זמינות בעברית ובליבי בית אריאלה.`
+                : "בחירת מצב רוח תיצור המלצות מעולות בעברית (ככל שידורגו יותר ספרים בספרייה, ההמלצות יהיו מדויקות יותר)."}
             </p>
           </div>
         </div>
@@ -168,7 +194,10 @@ export function RecommendationsTab({
               <button
                 key={mood.id}
                 type="button"
-                onClick={() => setSelectedMood(mood)}
+                onClick={() => {
+                  setSelectedMood(mood);
+                  sessionSeenRef.current = [];
+                }}
                 className={`px-3 py-2.5 rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all active:scale-95 ${
                   active
                     ? "bg-[#231F1D] text-white shadow-sm ring-2 ring-[#231F1D]/15"
@@ -186,7 +215,10 @@ export function RecommendationsTab({
         <input
           type="text"
           value={customNote}
-          onChange={(e) => setCustomNote(e.target.value)}
+          onChange={(e) => {
+            setCustomNote(e.target.value);
+            sessionSeenRef.current = [];
+          }}
           placeholder="כיוון נוסף אופציונלי (למשל: כמו 'שלוש קומות', בלי אלימות, סיפור משפחתי...)"
           className="w-full h-10 px-3.5 rounded-xl bg-white border border-[#DED3C3] focus:border-[#B85038] outline-none text-[16px] sm:text-xs"
         />
@@ -224,7 +256,7 @@ export function RecommendationsTab({
           ) : (
             <>
               <Sparkles className="w-4 h-4" />
-              תמליץ לי · {selectedMood.label}
+              המלצות עבורי · {selectedMood.label}
             </>
           )}
         </button>
@@ -270,11 +302,11 @@ export function RecommendationsTab({
             </p>
             <button
               type="button"
-              onClick={() => handleRecommend()}
+              onClick={() => handleRecommend(undefined, true)}
               className="text-xs font-semibold text-[#B85038] inline-flex items-center gap-1 hover:underline"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              רענן המלצות
+              רענון המלצות
             </button>
           </div>
 
@@ -403,8 +435,8 @@ export function RecommendationsTab({
                   >
                     <span>
                       {rec.evrit.directUrl
-                        ? 'פתח ב"עברית"'
-                        : 'חפש ב"עברית"'}
+                        ? 'לצפייה ב"עברית"'
+                        : 'חיפוש ב"עברית"'}
                     </span>
                     <ExternalLink className="w-3.5 h-3.5" />
                   </a>
@@ -417,8 +449,8 @@ export function RecommendationsTab({
                   >
                     <span>
                       {rec.libby.found
-                        ? "פתח בליבי (בית אריאלה)"
-                        : "חפש בליבי (בית אריאלה)"}
+                        ? "לצפייה בליבי (בית אריאלה)"
+                        : "חיפוש בליבי (בית אריאלה)"}
                     </span>
                     <ExternalLink className="w-3.5 h-3.5" />
                   </a>

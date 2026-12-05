@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { GoogleGenAI, Type } from "@google/genai";
+import { verifyFirebaseIdToken } from "@/lib/auth-server";
 import {
-  findBestBookCover,
+  findHebrewBookCover,
+  findOpenLibraryBookCover,
   mapGenreTextToCanonical,
   normalizeHebrew,
 } from "@/lib/catalogs";
@@ -9,6 +11,8 @@ import { parseNumberedHebrewTitle } from "@/lib/book-urls";
 import { generateWithFallback } from "@/lib/gemini";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { BOOK_GENRES } from "@/types/book";
+
+export const maxDuration = 25;
 
 export interface BookMetadataResult {
   genre: string | null;
@@ -37,8 +41,19 @@ const metadataCache = new Map<
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 export async function GET(request: NextRequest) {
+  const user = await verifyFirebaseIdToken(
+    request.headers.get("authorization")
+  );
+  if (!user || (!user.isGuest && !user.emailVerified)) {
+    return NextResponse.json(
+      { ...EMPTY_METADATA, error: "unauthorized" },
+      { status: 401, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
   const title = request.nextUrl.searchParams.get("title")?.trim().slice(0, 250) || "";
   const author = request.nextUrl.searchParams.get("author")?.trim().slice(0, 200) || "";
+  const skipCover = request.nextUrl.searchParams.get("skipCover") === "1";
 
   if (title.length < 2) {
     return NextResponse.json(EMPTY_METADATA, {
@@ -49,25 +64,28 @@ export async function GET(request: NextRequest) {
   const cacheKey = normalizeHebrew(`${title} ${author}`);
   const now = Date.now();
   const cached = metadataCache.get(cacheKey);
-  if (cached && cached.expiresAt > now) {
+  if (cached && cached.expiresAt > now && (skipCover || cached.data.coverUrl)) {
     return NextResponse.json(cached.data, {
-      headers: {
-        "Cache-Control":
-          "public, s-maxage=86400, stale-while-revalidate=604800",
-      },
+      headers: { "Cache-Control": "private, max-age=3600" },
     });
   }
 
   const ip = getClientIp(request);
-  const rate = checkRateLimit(`meta:${ip}`, 35, 10 * 60 * 1000);
-  if (!rate.allowed) {
+  const uidRate = checkRateLimit(
+    `meta:uid:${user.uid}`,
+    user.isGuest ? 20 : 40,
+    10 * 60 * 1000
+  );
+  const ipRate = checkRateLimit(`meta:ip:${ip}`, 45, 10 * 60 * 1000);
+  if (!uidRate.allowed || !ipRate.allowed) {
+    const retrySec = Math.max(uidRate.retryAfterSec, ipRate.retryAfterSec);
     return NextResponse.json(
       { ...EMPTY_METADATA, error: "rate_limited" },
       {
         status: 429,
         headers: {
           "Cache-Control": "no-store",
-          "Retry-After": String(rate.retryAfterSec),
+          "Retry-After": String(retrySec),
         },
       }
     );
@@ -83,6 +101,10 @@ export async function GET(request: NextRequest) {
   try {
     const ai = new GoogleGenAI({ apiKey });
     const parsedNum = parseNumberedHebrewTitle(title);
+
+    // Only strip " 1" for Book #1 cover lookup; keep exact title for Volume #2+ so we never fetch Book #1's cover!
+    const hebrewCoverQuery =
+      parsedNum.orderHint === 1 ? parsedNum.baseTitle : title;
 
     const prompt = `החזר מידע מדויק על הספר הספציפי "${title}"${author ? ` מאת ${author}` : ""}.
 ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNum.orderHint} בסדרה "${parsedNum.baseTitle}")` : ""}
@@ -104,43 +126,49 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
 - seriesName: שם הסדרה בעברית אם הספר חלק מסדרה, אחרת ""
 - seriesOrder: מספר הספר בסדרה (1..100) או 0 אם ספר בודד`;
 
-    const { result: res } = await generateWithFallback(
-      ai,
-      (model) =>
-        ai.models.generateContent({
-          model,
-          contents: prompt,
-          config: {
-            temperature: 0,
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                genre: { type: Type.STRING },
-                pages: { type: Type.INTEGER },
-                originalLanguage: { type: Type.STRING },
-                hasOfficialEnglishEdition: { type: Type.BOOLEAN },
-                englishTitle: { type: Type.STRING },
-                englishAuthor: { type: Type.STRING },
-                seriesName: { type: Type.STRING },
-                seriesOrder: { type: Type.INTEGER },
+    // Run Gemini metadata lookup AND Hebrew cover search in parallel to avoid sequential waterfall!
+    const [{ result: res }, parallelHebrewCover] = await Promise.all([
+      generateWithFallback(
+        ai,
+        (model) =>
+          ai.models.generateContent({
+            model,
+            contents: prompt,
+            config: {
+              temperature: 0,
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  genre: { type: Type.STRING },
+                  pages: { type: Type.INTEGER },
+                  originalLanguage: { type: Type.STRING },
+                  hasOfficialEnglishEdition: { type: Type.BOOLEAN },
+                  englishTitle: { type: Type.STRING },
+                  englishAuthor: { type: Type.STRING },
+                  seriesName: { type: Type.STRING },
+                  seriesOrder: { type: Type.INTEGER },
+                },
+                required: [
+                  "genre",
+                  "pages",
+                  "originalLanguage",
+                  "hasOfficialEnglishEdition",
+                  "englishTitle",
+                  "englishAuthor",
+                  "seriesName",
+                  "seriesOrder",
+                ],
               },
-              required: [
-                "genre",
-                "pages",
-                "originalLanguage",
-                "hasOfficialEnglishEdition",
-                "englishTitle",
-                "englishAuthor",
-                "seriesName",
-                "seriesOrder",
-              ],
             },
-          },
-        }),
-      // Fast resilient order: 3.5-flash -> 3.5-flash-lite (high quota!) -> 3-flash-preview
-      ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3-flash-preview"]
-    );
+          }),
+        ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3-flash-preview"],
+        10_000
+      ),
+      skipCover
+        ? Promise.resolve(null)
+        : findHebrewBookCover(hebrewCoverQuery, author),
+    ]);
 
     const rawText = (res.text || "{}").trim();
     const jsonMatch = rawText.match(/\{[\s\S]*\}/);
@@ -180,7 +208,6 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
       ? null
       : parsed.englishTitle?.trim().slice(0, 250) || null;
     if (englishTitle && seriesOrder) {
-      // Strip accidental trailing " 1" / " Book 1" when it matches seriesOrder
       const suffixRe = new RegExp(`(?:\\s*(?:Book|#)?\\s*${seriesOrder})\\s*$`, "i");
       const cleanedEn = englishTitle.replace(suffixRe, "").trim();
       if (cleanedEn.length >= 2) englishTitle = cleanedEn;
@@ -191,12 +218,10 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
         ? parsed.englishAuthor.trim().slice(0, 200)
         : null;
 
-    const coverUrl = await findBestBookCover(
-      parsedNum.baseTitle || title,
-      author,
-      englishTitle,
-      englishAuthor
-    );
+    const coverUrl = skipCover
+      ? cached?.data.coverUrl ?? null
+      : parallelHebrewCover ||
+        (await findOpenLibraryBookCover(englishTitle, englishAuthor));
 
     const data: BookMetadataResult = {
       genre: mapGenreTextToCanonical(parsed.genre),
@@ -224,10 +249,7 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
       metadataCache.set(cacheKey, { data, expiresAt: now + CACHE_TTL_MS });
 
       return NextResponse.json(data, {
-        headers: {
-          "Cache-Control":
-            "public, s-maxage=86400, stale-while-revalidate=604800",
-        },
+        headers: { "Cache-Control": "private, max-age=3600" },
       });
     }
 

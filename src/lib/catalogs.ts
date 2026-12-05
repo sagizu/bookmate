@@ -4,6 +4,7 @@ import {
   buildLibbyDirectUrl,
   buildLibbySearchUrl,
   normalizeHebrew,
+  parseNumberedHebrewTitle,
 } from "@/lib/book-urls";
 import {
   BOOK_GENRES,
@@ -533,6 +534,53 @@ export function mergeAndRankSearchResults(
     .map((x) => x.item);
 }
 
+function hasConflictingVolumeNumber(
+  targetTitle: string,
+  candidateTitle: string
+): boolean {
+  const targetOrder = parseNumberedHebrewTitle(targetTitle).orderHint;
+  const candOrder = parseNumberedHebrewTitle(candidateTitle).orderHint;
+  if (targetOrder != null && candOrder != null && targetOrder !== candOrder) {
+    return true;
+  }
+  // Volume #2+ must never match an unnumbered title (which is typically Book #1)
+  if (
+    (targetOrder != null && targetOrder > 1 && candOrder === null) ||
+    (candOrder != null && candOrder > 1 && targetOrder === null)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function normalizeTranslit(input: string): string {
+  return normalizeHebrew(input)
+    .replace(/יי+/g, "י")
+    .replace(/וו+/g, "ו");
+}
+
+function scoreAuthorCompatibility(
+  targetAuthor?: string | null,
+  candidateAuthor?: string | null
+): number {
+  const normTarget = normalizeTranslit(targetAuthor || "");
+  const normCand = normalizeTranslit(candidateAuthor || "");
+  if (!normTarget || !normCand) return 0;
+
+  if (normCand.includes(normTarget) || normTarget.includes(normCand)) {
+    return 40;
+  }
+  const targetLast = normTarget.split(" ").filter(Boolean).pop() || "";
+  const candLast = normCand.split(" ").filter(Boolean).pop() || "";
+  if (
+    (targetLast.length >= 3 && normCand.includes(targetLast)) ||
+    (candLast.length >= 3 && normTarget.includes(candLast))
+  ) {
+    return 25;
+  }
+  return -60;
+}
+
 /**
  * Verify if a specific Hebrew book exists in Tel Aviv (Beit Ariela) Libby catalog
  */
@@ -573,60 +621,61 @@ export async function verifyLibbyBook(
     if (items.length === 0) return empty;
 
     const normTargetTitle = normalizeHebrew(title);
-    const normTargetAuthor = normalizeHebrew(author);
-    const authorLastWord =
-      normTargetAuthor.split(" ").filter(Boolean).pop() || "";
+    const parsedTarget = parseNumberedHebrewTitle(title);
+    const normTargetBase = normalizeHebrew(parsedTarget.baseTitle);
+    const targetWordCount = normTargetTitle.split(" ").filter(Boolean).length;
 
     let best: { item: OverdriveItem; score: number } | null = null;
 
     for (const item of items) {
       const cleanTitle = cleanHebrewTitle(item.title || "");
       const normTitle = normalizeHebrew(cleanTitle);
-      const normAuthor = normalizeHebrew(item.firstCreatorName || "");
 
       const isHebrew =
         /[\u0590-\u05FF]/.test(cleanTitle) ||
         item.languages?.some((l) => l.id === "he");
       if (!isHebrew) continue;
 
+      // Never cross-match different volumes in a series (e.g., Book #2 vs Book #1)
+      if (hasConflictingVolumeNumber(title, cleanTitle)) continue;
+
+      const parsedCand = parseNumberedHebrewTitle(cleanTitle);
+      const normCandBase = normalizeHebrew(parsedCand.baseTitle);
+      const candWordCount = normTitle.split(" ").filter(Boolean).length;
+      const wordDiff = Math.abs(targetWordCount - candWordCount);
+
       let score = 0;
       if (normTitle === normTargetTitle) {
         score += 100;
       } else if (
-        normTitle.includes(normTargetTitle) ||
-        normTargetTitle.includes(normTitle)
+        normCandBase === normTargetBase &&
+        (parsedTarget.orderHint === 1 || parsedCand.orderHint === 1)
+      ) {
+        // "עוזרת הבית 1" <-> "עוזרת הבית"
+        score += 90;
+      } else if (
+        (normTitle.includes(normTargetTitle) ||
+          normTargetTitle.includes(normTitle)) &&
+        wordDiff <= 1
       ) {
         score += 65;
       } else {
         const targetWords = normTargetTitle
           .split(" ")
-          .filter((w) => w.length > 1);
+          .filter((w) => w.length > 1 || /^\d+$/.test(w));
         const matchedWords = targetWords.filter((w) => normTitle.includes(w));
         if (
           targetWords.length > 0 &&
-          matchedWords.length / targetWords.length >= 0.7
+          wordDiff <= 1 &&
+          matchedWords.length / targetWords.length >= 0.75
         ) {
-          score += 45;
+          score += 50;
         }
       }
 
       if (score === 0) continue;
 
-      if (normTargetAuthor && normAuthor) {
-        if (
-          normAuthor.includes(normTargetAuthor) ||
-          normTargetAuthor.includes(normAuthor)
-        ) {
-          score += 40;
-        } else if (
-          authorLastWord.length >= 3 &&
-          normAuthor.includes(authorLastWord)
-        ) {
-          score += 25;
-        } else {
-          score -= 50;
-        }
-      }
+      score += scoreAuthorCompatibility(author, item.firstCreatorName || "");
 
       if (item.type?.id === "ebook") score += 5;
       if (item.isAvailable) score += 3;
@@ -674,6 +723,135 @@ export function buildDefaultEvritAvailability(
   };
 }
 
+function pickBestCoverCandidate(
+  title: string,
+  author: string | null | undefined,
+  candidates: SearchBookResult[]
+): SearchBookResult | null {
+  const normTargetTitle = normalizeHebrew(title);
+  const targetWordCount = normTargetTitle.split(" ").filter(Boolean).length;
+  let best: { item: SearchBookResult; score: number } | null = null;
+
+  for (const h of candidates) {
+    if (!h.coverUrl) continue;
+    if (hasConflictingVolumeNumber(title, h.title)) continue;
+
+    const rel = scoreSearchRelevance(title, h.title, h.author);
+    if (rel < 55) continue;
+
+    const authorScore = scoreAuthorCompatibility(author, h.author);
+    if (authorScore < 0) continue;
+
+    // Guard short 1-2 word titles from matching unrelated longer subtitles when author isn't verified
+    const candWordCount = normalizeHebrew(h.title).split(" ").filter(Boolean).length;
+    if (authorScore === 0 && targetWordCount <= 2 && Math.abs(candWordCount - targetWordCount) > 2) {
+      continue;
+    }
+
+    const total = rel + authorScore;
+    if (!best || total > best.score) {
+      best = { item: h, score: total };
+    }
+  }
+
+  return best?.item || null;
+}
+
+/**
+ * Search Hebrew catalogs (Steimatzky + optionally Libby Tel Aviv) for a real Hebrew-edition cover.
+ */
+export async function findHebrewBookCover(
+  title: string,
+  author?: string | null,
+  options?: { skipLibby?: boolean }
+): Promise<string | null> {
+  try {
+    const [steiHits, libbyHits] = await Promise.all([
+      searchSteimatzkyHebrew(title, 4),
+      options?.skipLibby ? Promise.resolve([]) : searchLibbyTelAviv(title, 4),
+    ]);
+
+    const bestStei = pickBestCoverCandidate(title, author, steiHits);
+    if (bestStei?.coverUrl) return bestStei.coverUrl;
+
+    const bestLibby = pickBestCoverCandidate(title, author, libbyHits);
+    if (bestLibby?.coverUrl) return bestLibby.coverUrl;
+  } catch {
+    // Graceful fallback
+  }
+  return null;
+}
+
+/**
+ * Fallback: Open Library cover using verified official English title/author,
+ * with `?default=false` so missing covers trigger `<BookCover>` fallback instead of 1x1 GIFs.
+ */
+export async function findOpenLibraryBookCover(
+  englishTitle?: string | null,
+  englishAuthor?: string | null
+): Promise<string | null> {
+  if (!englishTitle?.trim()) return null;
+  try {
+    const params = new URLSearchParams({
+      title: englishTitle.trim(),
+      limit: "5",
+      fields: "cover_i,title,author_name",
+    });
+    if (englishAuthor?.trim()) {
+      params.set("author", englishAuthor.trim());
+    }
+    const olRes = await fetch(
+      `https://openlibrary.org/search.json?${params.toString()}`,
+      {
+        headers: { "User-Agent": "BookMateApp/1.0" },
+        signal: AbortSignal.timeout(5000),
+        next: { revalidate: 86400 },
+      }
+    );
+    if (!olRes.ok) return null;
+    const olData = (await olRes.json()) as {
+      docs?: Array<{ cover_i?: number; title?: string; author_name?: string[] }>;
+    };
+    const normEnTitle = normalizeHebrew(englishTitle);
+    const enTitleWords = normEnTitle.split(" ").filter((w) => w.length > 1);
+    const normEnAuthorLast =
+      normalizeHebrew(englishAuthor || "")
+        .split(" ")
+        .filter(Boolean)
+        .pop() || "";
+
+    const matched = olData.docs?.find((d) => {
+      if (typeof d.cover_i !== "number") return false;
+      const docTitle = normalizeHebrew(d.title || "");
+      const titleMatches =
+        !docTitle ||
+        docTitle === normEnTitle ||
+        docTitle.includes(normEnTitle) ||
+        normEnTitle.includes(docTitle) ||
+        (enTitleWords.length > 0 &&
+          enTitleWords.filter((w) => docTitle.includes(w)).length /
+            enTitleWords.length >=
+            0.7);
+      if (!titleMatches) return false;
+
+      if (normEnAuthorLast && Array.isArray(d.author_name) && d.author_name.length > 0) {
+        const joinedAuthors = normalizeHebrew(d.author_name.join(" "));
+        if (joinedAuthors && !joinedAuthors.includes(normEnAuthorLast)) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    if (matched?.cover_i) {
+      return `https://covers.openlibrary.org/b/id/${matched.cover_i}-M.jpg?default=false`;
+    }
+  } catch {
+    // Graceful fallback
+  }
+  return null;
+}
+
 /**
  * Find the best real book cover image for a Hebrew book (Steimatzky Hebrew cover ->
  * Libby Tel Aviv Hebrew cover -> Open Library cover via official English title).
@@ -682,55 +860,10 @@ export async function findBestBookCover(
   title: string,
   author?: string | null,
   englishTitle?: string | null,
-  englishAuthor?: string | null
+  englishAuthor?: string | null,
+  options?: { skipLibby?: boolean }
 ): Promise<string | null> {
-  try {
-    // 1. Try Hebrew catalogs in parallel (gives real Hebrew-edition covers!)
-    const [steiHits, libbyHits] = await Promise.all([
-      searchSteimatzkyHebrew(title, 4),
-      searchLibbyTelAviv(title, 4),
-    ]);
-
-    const bestStei = steiHits.find(
-      (h) => h.coverUrl && scoreSearchRelevance(title, h.title, h.author) >= 55
-    );
-    if (bestStei?.coverUrl) return bestStei.coverUrl;
-
-    const bestLibby = libbyHits.find(
-      (h) => h.coverUrl && scoreSearchRelevance(title, h.title, h.author) >= 55
-    );
-    if (bestLibby?.coverUrl) return bestLibby.coverUrl;
-
-    // 2. Fallback: Open Library cover using official English title (never unverified literal translations)
-    if (englishTitle?.trim()) {
-      const params = new URLSearchParams({
-        title: englishTitle.trim(),
-        limit: "3",
-        fields: "cover_i,title,author_name",
-      });
-      if (englishAuthor?.trim()) {
-        params.set("author", englishAuthor.trim());
-      }
-      const olRes = await fetch(
-        `https://openlibrary.org/search.json?${params.toString()}`,
-        {
-          headers: { "User-Agent": "BookMateApp/1.0" },
-          signal: AbortSignal.timeout(3500),
-          next: { revalidate: 86400 },
-        }
-      );
-      if (olRes.ok) {
-        const olData = (await olRes.json()) as {
-          docs?: Array<{ cover_i?: number }>;
-        };
-        const coverId = olData.docs?.find((d) => typeof d.cover_i === "number")?.cover_i;
-        if (coverId) {
-          return `https://covers.openlibrary.org/b/id/${coverId}-M.jpg`;
-        }
-      }
-    }
-  } catch {
-    // Graceful fallback to null
-  }
-  return null;
+  const hebrewCover = await findHebrewBookCover(title, author, options);
+  if (hebrewCover) return hebrewCover;
+  return findOpenLibraryBookCover(englishTitle, englishAuthor);
 }

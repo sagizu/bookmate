@@ -50,11 +50,15 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Strictly cap every string field inside books[] and dismissed[] to prevent prompt stuffing
+    // Strictly cap every string field inside books[], dismissed[], and excludeSession[] to prevent prompt stuffing
     const safeBooks: LibraryBookInput[] = Array.isArray(body.books)
       ? body.books.slice(0, 200).map((b) => ({
           title: String(b?.title || "").slice(0, 250),
           author: String(b?.author || "").slice(0, 200),
+          englishTitle:
+            typeof b?.englishTitle === "string"
+              ? b.englishTitle.slice(0, 250)
+              : null,
           genre: typeof b?.genre === "string" ? b.genre.slice(0, 60) : null,
           seriesName:
             typeof b?.seriesName === "string"
@@ -85,9 +89,17 @@ export async function POST(request: NextRequest) {
         }))
       : [];
 
+    const safeExcludeSession = Array.isArray(body.excludeSession)
+      ? body.excludeSession
+          .slice(0, 40)
+          .map((t) => String(t || "").trim().slice(0, 250))
+          .filter(Boolean)
+      : [];
+
     const { recommendations, modelUsed } = await generateRecommendations({
       books: safeBooks,
       dismissed: safeDismissed,
+      excludeSession: safeExcludeSession,
       moodLabel: String(body.moodLabel).slice(0, 80),
       moodPromptHint: String(body.moodPromptHint).slice(0, 300),
       customNote:
@@ -108,7 +120,7 @@ export async function POST(request: NextRequest) {
     console.error("Recommendation API error:", err);
     return NextResponse.json(
       {
-        error: "לא הצלחנו ליצור המלצות כרגע. נסה/י שוב בעוד רגע.",
+        error: "לא הצלחנו ליצור המלצות כרגע. אפשר לנסות שוב בעוד רגע.",
         details: process.env.NODE_ENV === "development" ? message : undefined,
       },
       { status: 500 }

@@ -36,6 +36,7 @@ interface BookFormModalProps {
   open: boolean;
   editingBook: Book | null;
   existingBooks: Book[];
+  getIdToken: () => Promise<string>;
   onClose: () => void;
   onSave: (data: BookWriteInput, existingId?: string) => Promise<void>;
   onSaveSeries: (books: BookWriteInput[]) => Promise<void>;
@@ -44,7 +45,7 @@ interface BookFormModalProps {
 
 const STATUS_OPTIONS: Array<{ value: BookStatus; label: string; short: string }> = [
   { value: "read", label: "קראתי", short: "קראתי" },
-  { value: "reading", label: "קורא/ת עכשיו", short: "קורא/ת" },
+  { value: "reading", label: "קריאה עכשיו", short: "בקריאה" },
   { value: "want_to_read", label: "רוצה לקרוא", short: "רוצה" },
 ];
 
@@ -87,6 +88,7 @@ export function BookFormModal({
   open,
   editingBook,
   existingBooks,
+  getIdToken,
   onClose,
   onSave,
   onSaveSeries,
@@ -142,20 +144,24 @@ export function BookFormModal({
   const searchAbortRef = useRef<AbortController | null>(null);
   const searchCacheRef = useRef<Map<string, CachedSearch>>(new Map());
   const metaAbortRef = useRef<AbortController | null>(null);
+  const seriesAbortRef = useRef<AbortController | null>(null);
   const submitLockRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
-  // Lock body scroll + Escape key close + abort pending fetches when modal closes
+  // Lock body scroll + Escape key close + abort pending fetches ONLY when open toggles
   useEffect(() => {
     if (!open) {
       searchAbortRef.current?.abort();
       metaAbortRef.current?.abort();
+      seriesAbortRef.current?.abort();
       return;
     }
 
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") onCloseRef.current();
     };
     window.addEventListener("keydown", onKeyDown);
 
@@ -164,8 +170,9 @@ export function BookFormModal({
       window.removeEventListener("keydown", onKeyDown);
       searchAbortRef.current?.abort();
       metaAbortRef.current?.abort();
+      seriesAbortRef.current?.abort();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -303,7 +310,8 @@ export function BookFormModal({
     bookTitle: string,
     bookAuthor: string,
     keepExistingGenre = false,
-    manualTrigger = false
+    manualTrigger = false,
+    hasCoverAlready = false
   ) => {
     if (!bookTitle.trim()) return;
     metaAbortRef.current?.abort();
@@ -313,10 +321,13 @@ export function BookFormModal({
     setMetaNotice(null);
 
     try {
+      const token = await getIdToken();
       const params = new URLSearchParams({ title: bookTitle.trim() });
       if (bookAuthor.trim()) params.set("author", bookAuthor.trim());
+      if (hasCoverAlready) params.set("skipCover", "1");
       const res = await fetch(`/api/books/metadata?${params.toString()}`, {
         signal: ctrl.signal,
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
       });
       if (!res.ok) {
         if (manualTrigger && metaAbortRef.current === ctrl) {
@@ -403,7 +414,13 @@ export function BookFormModal({
     }
     const hasGenre = Boolean(item.genre);
     setGenre(item.genre || null);
-    void detectMetadataInBackground(item.title, item.author, hasGenre, false);
+    void detectMetadataInBackground(
+      item.title,
+      item.author,
+      hasGenre,
+      false,
+      Boolean(item.coverUrl)
+    );
     setSearchQuery("");
     setShowDropdown(false);
   };
@@ -416,14 +433,26 @@ export function BookFormModal({
       return;
     }
 
+    seriesAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    seriesAbortRef.current = ctrl;
     setSearchingSeries(true);
     setSeriesError(null);
     setExpandedRatingKey(null);
     try {
-      const res = await fetch(`/api/books/series?q=${encodeURIComponent(q)}`);
+      const token = await getIdToken();
+      const res = await fetch(`/api/books/series?q=${encodeURIComponent(q)}`, {
+        signal: ctrl.signal,
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      });
+      const contentType = res.headers.get("content-type") || "";
+      if (!contentType.includes("application/json")) {
+        throw new Error("החיפוש לקח יותר מדי זמן. אפשר לנסות שוב בעוד רגע.");
+      }
       const data = (await res.json()) as Partial<SeriesSearchResponse> & {
         error?: string;
       };
+      if (seriesAbortRef.current !== ctrl) return;
       if (!res.ok || !data.books || data.books.length === 0) {
         throw new Error(data.error || "לא נמצאו ספרים לסדרה זו");
       }
@@ -461,11 +490,17 @@ export function BookFormModal({
 
       setSeriesItems(items);
     } catch (err) {
-      setSeriesError(
-        err instanceof Error ? err.message : "שגיאה בחיפוש הסדרה. נסה/י שוב."
-      );
+      if ((err as Error).name !== "AbortError" && seriesAbortRef.current === ctrl) {
+        setSeriesError(
+          err instanceof Error
+            ? err.message
+            : "שגיאה בחיפוש הסדרה. אפשר לנסות שוב."
+        );
+      }
     } finally {
-      setSearchingSeries(false);
+      if (seriesAbortRef.current === ctrl) {
+        setSearchingSeries(false);
+      }
     }
   };
 
@@ -673,7 +708,7 @@ export function BookFormModal({
             <button
               type="button"
               onClick={onClose}
-              aria-label="סגור"
+              aria-label="סגירה"
               className="p-2 rounded-full hover:bg-[#F4EFE7] text-[#6C6259]"
             >
               <X className="w-5 h-5" />
@@ -738,7 +773,7 @@ export function BookFormModal({
                           setShowDropdown(true);
                         }
                       }}
-                      placeholder="התחל/י להקליד שם ספר או מחבר..."
+                      placeholder="הקלדת שם ספר או מחבר לחיפוש..."
                       className="w-full h-11 pr-10 pl-10 rounded-xl bg-white border border-[#DED3C3] focus:border-[#B85038] focus:ring-2 focus:ring-[#B85038]/15 outline-none text-[16px] sm:text-sm"
                     />
                     <Search className="w-4 h-4 text-[#9B8F82] absolute right-3.5 top-3.5" />
@@ -883,13 +918,14 @@ export function BookFormModal({
                           title,
                           author,
                           false,
-                          true
+                          true,
+                          Boolean(coverUrl)
                         )
                       }
                       className="text-[11px] font-semibold text-[#B85038] hover:underline inline-flex items-center gap-1"
                     >
                       <Sparkles className="w-3 h-3" />
-                      השלם פרטים אוטומטית
+                      השלמה אוטומטית
                     </button>
                   )}
                 </div>
@@ -1108,7 +1144,7 @@ export function BookFormModal({
                   type="button"
                   onClick={handleDeleteClick}
                   disabled={saving || deleting}
-                  aria-label="מחק ספר"
+                  aria-label="מחיקת ספר"
                   className={`h-12 rounded-2xl font-semibold text-xs flex items-center justify-center gap-1.5 border transition-all disabled:opacity-60 ${
                     confirmDelete
                       ? "px-3.5 bg-red-600 text-white border-red-700"
@@ -1118,7 +1154,7 @@ export function BookFormModal({
                   {deleting ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
                   ) : confirmDelete ? (
-                    <span>בטוח?</span>
+                    <span>למחוק?</span>
                   ) : (
                     <Trash2 className="w-4 h-4" />
                   )}
@@ -1136,7 +1172,7 @@ export function BookFormModal({
               <form onSubmit={handleSearchSeries} className="space-y-2">
                 <label className="text-xs font-semibold text-[#6C6259] flex items-center gap-1.5">
                   <Layers className="w-3.5 h-3.5 text-[#B85038]" />
-                  חפש/י סדרת ספרים (למשל: טרילוגיית החוק הראשון, הארי פוטר, עוזרת הבית)
+                  חיפוש סדרת ספרים (למשל: טרילוגיית החוק הראשון, הארי פוטר, עוזרת הבית)
                 </label>
                 <div className="flex gap-2">
                   <input
@@ -1156,7 +1192,7 @@ export function BookFormModal({
                     ) : (
                       <Search className="w-4 h-4" />
                     )}
-                    חפש סדרה
+                    חיפוש סדרה
                   </button>
                 </div>
               </form>
@@ -1358,7 +1394,7 @@ export function BookFormModal({
                                       <Star className="w-3.5 h-3.5 fill-current" />
                                       {item.rating !== null
                                         ? `${item.rating}/10`
-                                        : "דרג 1–10"}
+                                        : "דירוג 1–10"}
                                     </button>
                                   )}
                                 </div>
@@ -1396,7 +1432,7 @@ export function BookFormModal({
                     className="w-full h-10 rounded-xl bg-white hover:bg-[#F4EFE7] border border-dashed border-[#DED3C3] text-xs font-semibold text-[#524942] inline-flex items-center justify-center gap-1.5"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    הוסף כרך נוסף ידנית
+                    הוספת כרך נוסף ידנית
                   </button>
                 </div>
               )}
@@ -1406,9 +1442,8 @@ export function BookFormModal({
                 <div className="bg-white rounded-2xl p-5 border border-[#EAE1D4] text-center space-y-3">
                   <Layers className="w-8 h-8 text-[#B85038] mx-auto opacity-85" />
                   <p className="text-xs text-[#6C6259] leading-relaxed">
-                    חפש/י סדרה כדי להוסיף את כל הספרים שלה בבת אחת, ולסמן בנפרד
-                    לכל כרך אם קראת, קורא/ת עכשיו או רוצה לקרוא — כולל ציון אישי
-                    לכל ספר.
+                    חיפוש סדרה מאפשר להוסיף את כל הספרים שלה בבת אחת, ולסמן בנפרד
+                    לכל כרך את הסטטוס והציון האישי.
                   </p>
                   <div className="flex flex-wrap justify-center gap-1.5">
                     {["טרילוגיית החוק הראשון", "הארי פוטר", "עוזרת הבית"].map(
@@ -1442,8 +1477,8 @@ export function BookFormModal({
                   <Check className="w-4 h-4" />
                 )}
                 {selectedSeriesCount > 0
-                  ? `הוסף ${selectedSeriesCount} ספרים לספרייה`
-                  : "בחר/י ספרים מהסדרה להוספה"}
+                  ? `הוספת ${selectedSeriesCount} ספרים לספרייה`
+                  : "יש לבחור ספרים מהסדרה להוספה"}
               </button>
             </div>
           </>

@@ -8,7 +8,10 @@ import {
   normalizeHebrew,
   verifyLibbyBook,
 } from "@/lib/catalogs";
-import { parseNumberedHebrewTitle } from "@/lib/book-urls";
+import {
+  isBookAlreadyInLibrary,
+  parseNumberedHebrewTitle,
+} from "@/lib/book-urls";
 import {
   BOOK_GENRES,
   type EvritAvailability,
@@ -18,6 +21,7 @@ import {
 export interface LibraryBookInput {
   title: string;
   author: string;
+  englishTitle?: string | null;
   genre?: string | null;
   seriesName?: string | null;
   seriesOrder?: number | null;
@@ -29,6 +33,7 @@ export interface LibraryBookInput {
 export interface RecommendRequestInput {
   books: LibraryBookInput[];
   dismissed: Array<{ title: string; author: string }>;
+  excludeSession?: string[];
   moodLabel: string;
   moodPromptHint: string;
   customNote?: string;
@@ -49,27 +54,50 @@ interface RawCandidate {
 
 export function getModelCandidates(customOrder?: string[]): string[] {
   const configured = process.env.GEMINI_MODEL?.trim();
-  const base = customOrder || [
-    configured,
-    "gemini-3.5-flash",
-    "gemini-3-flash-preview",
-    "gemini-3.5-flash-lite",
-    "gemini-3.8-flash",
-  ];
+  const base = customOrder
+    ? [configured, ...customOrder]
+    : [
+        configured,
+        "gemini-3.5-flash",
+        "gemini-3-flash-preview",
+        "gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
+      ];
   return [...new Set(base.filter((m): m is string => Boolean(m)))];
+}
+
+function withAttemptTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return promise;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return new Promise<T>((resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`Gemini request timeout after ${timeoutMs}ms`));
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        if (timer) clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        if (timer) clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
 }
 
 export async function generateWithFallback<T>(
   ai: GoogleGenAI,
   runner: (model: string) => Promise<T>,
-  customOrder?: string[]
+  customOrder?: string[],
+  timeoutMs = 20_000
 ): Promise<{ result: T; modelUsed: string }> {
   const models = getModelCandidates(customOrder);
   let lastError: unknown = null;
 
   for (const model of models) {
     try {
-      const result = await runner(model);
+      const result = await withAttemptTimeout(runner(model), timeoutMs);
       return { result, modelUsed: model };
     } catch (err) {
       lastError = err;
@@ -94,6 +122,34 @@ export async function generateWithFallback<T>(
   throw lastError instanceof Error
     ? lastError
     : new Error("Failed to get response from Gemini models");
+}
+
+/**
+ * Only avoid an author if they have at least one disliked book (<=5)
+ * AND no liked/loved books (>=7) — preventing a single miss from blocking a favorite author.
+ */
+export function computeAvoidedAuthors(books: LibraryBookInput[]): string[] {
+  const authorRatings = new Map<string, { display: string; max: number; min: number }>();
+  for (const b of books) {
+    if (b.status !== "read" || b.rating === null) continue;
+    const display = b.author.trim();
+    const norm = normalizeHebrew(display);
+    if (!norm) continue;
+    const entry = authorRatings.get(norm);
+    if (!entry) {
+      authorRatings.set(norm, { display, max: b.rating, min: b.rating });
+    } else {
+      entry.max = Math.max(entry.max, b.rating);
+      entry.min = Math.min(entry.min, b.rating);
+    }
+  }
+  const avoided: string[] = [];
+  for (const info of authorRatings.values()) {
+    if (info.min <= 5 && info.max <= 5) {
+      avoided.push(info.display);
+    }
+  }
+  return avoided;
 }
 
 function formatBooksSection(
@@ -242,7 +298,19 @@ ${listText}
         uri: chunk.web?.uri || "",
         title: chunk.web?.title || "",
       }))
-      .filter((c) => c.uri.includes("e-vrit.co.il/product/"));
+      .filter((c) => {
+        try {
+          const parsedUrl = new URL(c.uri);
+          return (
+            parsedUrl.protocol === "https:" &&
+            (parsedUrl.hostname === "e-vrit.co.il" ||
+              parsedUrl.hostname === "www.e-vrit.co.il") &&
+            parsedUrl.pathname.startsWith("/product/")
+          );
+        } catch {
+          return false;
+        }
+      });
 
     const rawText = (response.text || "").trim();
     const jsonMatch = rawText.match(/\[[\s\S]*\]/);
@@ -310,19 +378,22 @@ export async function generateRecommendations(
         .filter((g): g is string => Boolean(g))
     ),
   ];
-  const avoidedAuthors = [
-    ...new Set(
-      disliked
-        .map((b) => b.author.trim())
-        .filter((a) => Boolean(a))
-    ),
-  ];
+  const avoidedAuthors = computeAvoidedAuthors(input.books);
+  const avoidedAuthorsNorm = new Set(
+    avoidedAuthors.map((a) => normalizeHebrew(a)).filter(Boolean)
+  );
 
   const seriesCtx = buildSeriesContext(input.books);
+
+  const sessionExcluded = (input.excludeSession || [])
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .slice(0, 40);
 
   const excludeTitles = [
     ...input.books.map((b) => `${b.title} (${b.author})`),
     ...input.dismissed.map((d) => `${d.title} (${d.author})`),
+    ...sessionExcluded,
   ];
 
   const tasteProfile = [
@@ -349,13 +420,13 @@ export async function generateRecommendations(
   const hasLibrary = input.books.length > 0;
 
   const systemPrompt = `אתה אוצר ספרות מומחה ("תולעת ספרים") לשוק הספרים העברי בישראל, שמכיר לעומק את הקטלוג של אפליקציית "עברית" (e-vrit.co.il) ושל "ליבי" (הספרייה הדיגיטלית הישראלית / בית אריאלה).
-המטרה שלך: להמליץ למשתמש/ת על 9 ספרים אמיתיים שפורסמו **בעברית בישראל** (מקור או תרגום מוכר ורשמי לעברית) ומתאימים במדויק לטעם האישי.
+המטרה שלך: להמליץ על 12 ספרים אמיתיים שפורסמו **בעברית בישראל** (מקור או תרגום מוכר ורשמי לעברית) ומתאימים במדויק לטעם האישי.
 
 כללי ברזל:
 1. אך ורק ספרים אמיתיים שיצאו לאור בעברית בישראל. לעולם אל תמציא שמות תרגום בעברית לספר שלא תורגם רשמית.
-2. אסור להמליץ על שום ספר שמופיע ברשימת החסימה (כולל שמות עם/בלי מספר כרך כמו "עוזרת הבית" / "עוזרת הבית 1"), ואסור להמליץ על סופרים או סדרות שקיבלו ציון 1-5.
-3. חוקי סדרות (חובה!): לעולם אל תמליץ על ספר #2 ומעלה בסדרה אלא אם הספר הקודם בסדרה (N-1) כבר נקרא. בסדרה חדשה שהקורא/ת טרם התחיל/ה — מותר להמליץ אך ורק על ספר #1.
-4. גיוון ואנטי-קלישאות: לכל היותר ספר אחד מכל סופר/ת. מתוך 9 ההמלצות, שלב 3-4 ספרים מוכרים ואהובים + 3-4 פנינים ספרותיות פחות נדושות (לא רק אותה רשימת BookTok שחוקה) + 2-3 ספרי מקור ישראלי איכותיים (ואם נבחר "מקור ישראלי" — כל 9 הספרים חייבים להיכתב במקור בעברית ע"י סופרים ישראלים).
+2. אסור להמליץ על שום ספר שמופיע ברשימת החסימה (כולל שמות עם/בלי מספר כרך כמו "עוזרת הבית" / "עוזרת הבית 1"), ואסור להמליץ על סופרים או סדרות שקיבלו ציון 1-5 בלבד.
+3. חוקי סדרות (חובה!): לעולם אל תמליץ על ספר #2 ומעלה בסדרה אלא אם הספר הקודם בסדרה (N-1) כבר נקרא. בסדרה חדשה שטרם הותחלה — מותר להמליץ אך ורק על ספר #1.
+4. גיוון ואנטי-קלישאות: לכל היותר ספר אחד מכל סופר/ת. מתוך 12 ההמלצות, שלב 4-5 ספרים מוכרים ואהובים + 4-5 פנינים ספרותיות פחות נדושות (לא רק אותה רשימת BookTok שחוקה) + 2-3 ספרי מקור ישראלי איכותיים (ואם נבחר "מקור ישראלי" — כל 12 הספרים חייבים להיכתב במקור בעברית ע"י סופרים ישראלים).
 5. נתח לעומק את ההערות האישיות — הן משקפות בדיוק מה הקורא/ת אוהב/ת או דוחה (קצב, סגנון, סופים, רגישויות).
 6. לכל ספר, כתוב נימוק אישי מדויק בעברית (2 משפטים, בניסוח ניטרלי מגדרית שמתאים גם לגבר וגם לאישה) שמסביר למה הספר מתאים תוך התייחסות ישירה לספרים שדורגו גבוה.
 7. כתוב את שם הספר ושם המחבר בעברית מדויקת (בלי להוסיף שם באנגלית בסוגריים). בחר את genre אך ורק מתוך: ${BOOK_GENRES.join(" | ")}.`;
@@ -363,7 +434,7 @@ export async function generateRecommendations(
   const userPrompt = `${
     hasLibrary
       ? `הנה פרופיל הקריאה האישי:\n${tasteProfile}`
-      : "הספרייה עדיין ריקה, אז המלץ על 9 ספרים מעולים, אהובים ומגוונים בעברית שמתאימים בדיוק לסגנון המבוקש."
+      : "הספרייה עדיין ריקה, אז המלץ על 12 ספרים מעולים, אהובים ומגוונים בעברית שמתאימים בדיוק לסגנון המבוקש."
   }
 
 ### הסגנון / מצב הרוח המבוקש עכשיו:
@@ -373,7 +444,7 @@ ${input.customNote?.trim() ? `- בקשה נוספת: "${input.customNote.trim()}
 ### רשימת חסימה (אסור להמליץ על אף אחד מהספרים הבאים):
 ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "אין עדיין"}
 
-המלץ על 9 ספרים מעולים בעברית בלבד, מדורגים מההתאמה הגבוהה ביותר (#1) ומטה.`;
+המלץ על 12 ספרים מעולים בעברית בלבד, מדורגים מההתאמה הגבוהה ביותר (#1) ומטה.`;
 
   const { result: genRes, modelUsed } = await generateWithFallback(ai, (model) =>
     ai.models.generateContent({
@@ -447,11 +518,12 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
     candidates = match ? (JSON.parse(match[0]) as RawCandidate[]) : [];
   }
 
-  // Build strict exclusion sets (including base titles without trailing volume numbers!)
+  // Build strict exclusion sets (library, dismissed, and session-seen titles!)
   const excludedNorm = new Set<string>();
   for (const t of [
     ...input.books.map((b) => b.title),
     ...input.dismissed.map((d) => d.title),
+    ...sessionExcluded,
   ]) {
     excludedNorm.add(normalizeHebrew(t));
     const parsed = parseNumberedHebrewTitle(t);
@@ -459,6 +531,13 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
       excludedNorm.add(normalizeHebrew(parsed.baseTitle));
     }
   }
+
+  const libraryForDedup = input.books.map((b) => ({
+    title: b.title,
+    englishTitle: b.englishTitle ?? null,
+    seriesName: b.seriesName ?? null,
+    seriesOrder: b.seriesOrder ?? null,
+  }));
 
   const seenTitles = new Set<string>();
   const seenAuthors = new Set<string>();
@@ -468,28 +547,42 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
     const normTitle = normalizeHebrew(c.title);
     const baseNorm = normalizeHebrew(parseNumberedHebrewTitle(c.title).baseTitle);
     const normAuthor = normalizeHebrew(c.author || "");
+    const cleanSeriesName = c.seriesName?.trim() || null;
+    const order =
+      typeof c.seriesOrder === "number" && c.seriesOrder >= 1
+        ? Math.round(c.seriesOrder)
+        : null;
 
     if (
       excludedNorm.has(normTitle) ||
-      (excludedNorm.has(baseNorm) && (!c.seriesOrder || c.seriesOrder === 1)) ||
+      (excludedNorm.has(baseNorm) && (!order || order === 1)) ||
       seenTitles.has(normTitle)
     ) {
       return false;
     }
 
-    // Enforce max 1 recommendation per author
-    if (normAuthor && seenAuthors.has(normAuthor)) {
+    // Full symmetric dedup against library (Hebrew title, English title, and (seriesName, seriesOrder))
+    if (
+      isBookAlreadyInLibrary(
+        {
+          title: c.title,
+          englishTitle: c.englishTitle?.trim() || null,
+          seriesName: cleanSeriesName,
+          seriesOrder: order,
+        },
+        libraryForDedup
+      )
+    ) {
+      return false;
+    }
+
+    // Enforce avoided authors (those rated <= 5 with no liked books) and max 1 per author
+    if (normAuthor && (seenAuthors.has(normAuthor) || avoidedAuthorsNorm.has(normAuthor))) {
       return false;
     }
 
     // Enforce series rules in TypeScript!
-    const normSeries = c.seriesName?.trim()
-      ? normalizeHebrew(c.seriesName)
-      : "";
-    const order =
-      typeof c.seriesOrder === "number" && c.seriesOrder >= 1
-        ? Math.round(c.seriesOrder)
-        : null;
+    const normSeries = cleanSeriesName ? normalizeHebrew(cleanSeriesName) : "";
 
     if (normSeries && seriesCtx.blockedSeriesNames.has(normSeries)) {
       return false;
@@ -578,7 +671,7 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
     .slice(0, 6)
     .map((x) => x.item);
 
-  // Enrich missing covers on the final 6 recommendations in parallel (Steimatzky -> Open Library)
+  // Enrich missing covers on the final 6 recommendations in parallel (skipLibby: already checked above!)
   const scored = await Promise.all(
     topScored.map(async (item) => {
       if (item.coverUrl) return item;
@@ -586,7 +679,8 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
         item.title,
         item.author,
         item.englishTitle,
-        item.englishAuthor
+        item.englishAuthor,
+        { skipLibby: true }
       );
       return cover ? { ...item, coverUrl: cover } : item;
     })

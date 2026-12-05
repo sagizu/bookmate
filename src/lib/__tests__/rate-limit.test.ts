@@ -1,5 +1,31 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { checkRateLimit, resetRateLimitsForTest } from "@/lib/rate-limit";
+import type { NextRequest } from "next/server";
+import {
+  checkRateLimit,
+  getClientIp,
+  resetRateLimitsForTest,
+} from "@/lib/rate-limit";
+
+describe("getClientIp", () => {
+  it("prioritizes x-vercel-forwarded-for over x-real-ip and x-forwarded-for", () => {
+    const req = {
+      headers: new Headers({
+        "x-forwarded-for": "1.1.1.1, 2.2.2.2",
+        "x-real-ip": "3.3.3.3",
+        "x-vercel-forwarded-for": "9.9.9.9, 8.8.8.8",
+      }),
+    } as unknown as NextRequest;
+    expect(getClientIp(req)).toBe("9.9.9.9");
+
+    const reqNoVercel = {
+      headers: new Headers({
+        "x-forwarded-for": "1.1.1.1",
+        "x-real-ip": "3.3.3.3",
+      }),
+    } as unknown as NextRequest;
+    expect(getClientIp(reqNoVercel)).toBe("3.3.3.3");
+  });
+});
 
 describe("checkRateLimit", () => {
   beforeEach(() => {

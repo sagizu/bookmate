@@ -14,6 +14,7 @@ import {
   parseSimaniaMetaDescription,
   parseSteimatzkyHtml,
   scoreSearchRelevance,
+  verifyLibbyBook,
 } from "@/lib/catalogs";
 import type { SearchBookResult } from "@/types/book";
 
@@ -199,11 +200,11 @@ describe("findBestBookCover", () => {
     vi.restoreAllMocks();
   });
 
-  it("prefers Hebrew Steimatzky cover when title matches", async () => {
+  it("prefers Hebrew Steimatzky cover when title matches (including Hebrew transliteration variants like ויר/וייר)", async () => {
     const steiHtml = `
       <div class="card">
         <a product_data='{"sku":"0123456","name":"\\u05e4\\u05e8\\u05d5\\u05d9\\u05e7\\u05d8 \\u05d4\\u05d9\\u05d9\\u05dc \\u05de\\u05e8\\u05d9","image":"https:\\/\\/www.steimatzky.co.il\\/pub\\/media\\/hailmary.jpg"}'></a>
-        <div class="author"><div class="product-parse"><a href="/authors/weir">אנדי ויר</a></div></div>
+        <div class="author"><div class="product-parse"><a href="/authors/weir">אנדי וייר</a></div></div>
       </div>
     `;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -250,7 +251,55 @@ describe("findBestBookCover", () => {
       "Project Hail Mary",
       "Andy Weir"
     );
-    expect(cover).toBe("https://covers.openlibrary.org/b/id/14835852-M.jpg");
+    expect(cover).toBe(
+      "https://covers.openlibrary.org/b/id/14835852-M.jpg?default=false"
+    );
+  });
+
+  it("rejects mismatched author and mismatched volume numbers in cover lookup", async () => {
+    const steiHtml = `
+      <div class="card">
+        <a product_data='{"sku":"0111","name":"\\u05e2\\u05d5\\u05d6\\u05e8\\u05ea \\u05d4\\u05d1\\u05d9\\u05ea","image":"https:\\/\\/www.steimatzky.co.il\\/book1.jpg"}'></a>
+        <div class="author"><div class="product-parse"><a href="/a">פרידה מקפדן</a></div></div>
+      </div>
+      <div class="card">
+        <a product_data='{"sku":"0222","name":"\\u05d4\\u05e1\\u05d5\\u05d3","image":"https:\\/\\/www.steimatzky.co.il\\/wrong-author.jpg"}'></a>
+        <div class="author"><div class="product-parse"><a href="/b">רונדה בירן</a></div></div>
+      </div>
+    `;
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.includes("steimatzky.co.il")) {
+          return new Response(steiHtml, { status: 200 });
+        }
+        return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      });
+
+    // Volume #2 must NOT grab Volume #1's cover!
+    const vol2Cover = await findBestBookCover(
+      "עוזרת הבית 2",
+      "פרידה מקפדן",
+      null,
+      null,
+      { skipLibby: true }
+    );
+    expect(vol2Cover).toBeNull();
+    // skipLibby: true must not hit OverDrive at all
+    expect(
+      fetchSpy.mock.calls.some((c) => String(c[0]).includes("overdrive.com"))
+    ).toBe(false);
+
+    // Same short title by a completely different author must be rejected
+    const wrongAuthorCover = await findBestBookCover(
+      "הסוד",
+      "לי צ'יילד",
+      null,
+      null,
+      { skipLibby: true }
+    );
+    expect(wrongAuthorCover).toBeNull();
   });
 
   it("returns null gracefully when no catalog has a match and no English title is provided", async () => {
@@ -260,5 +309,47 @@ describe("findBestBookCover", () => {
 
     const cover = await findBestBookCover("ספר נדיר במיוחד שאין לו כריכה", null, null, null);
     expect(cover).toBeNull();
+  });
+});
+
+describe("verifyLibbyBook volume collision protection", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("does not match Book #2 or sequel subtitle against Book #1 in Libby", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: "book1-id",
+              title: "עוזרת הבית (The Housemaid)",
+              firstCreatorName: "פרידה מקפדן",
+              isAvailable: true,
+              availableCopies: 2,
+              ownedCopies: 5,
+              languages: [{ id: "he" }],
+              type: { id: "ebook" },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    });
+
+    const resVol2 = await verifyLibbyBook("עוזרת הבית 2", "פרידה מקפדן");
+    expect(resVol2.found).toBe(false);
+
+    const resSequel = await verifyLibbyBook(
+      "הסוד של עוזרת הבית",
+      "פרידה מקפדן"
+    );
+    expect(resSequel.found).toBe(false);
+
+    // Book #1 variant ("עוזרת הבית 1") SHOULD still match Book #1!
+    const resVol1 = await verifyLibbyBook("עוזרת הבית 1", "פרידה מקפדן");
+    expect(resVol1.found).toBe(true);
+    expect(resVol1.libbyId).toBe("book1-id");
   });
 });

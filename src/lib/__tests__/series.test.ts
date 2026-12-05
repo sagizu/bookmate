@@ -3,7 +3,12 @@ import {
   isBookAlreadyInLibrary,
   parseNumberedHebrewTitle,
 } from "@/lib/book-urls";
-import { buildSeriesContext, type LibraryBookInput } from "@/lib/gemini";
+import {
+  buildSeriesContext,
+  computeAvoidedAuthors,
+  getModelCandidates,
+  type LibraryBookInput,
+} from "@/lib/gemini";
 import type { Book } from "@/types/book";
 
 function makeBook(overrides: Partial<Book>): Book {
@@ -30,10 +35,14 @@ function makeBook(overrides: Partial<Book>): Book {
 }
 
 describe("parseNumberedHebrewTitle", () => {
-  it("extracts trailing volume numbers cleanly without breaking 1984", () => {
+  it("extracts trailing and parenthesized volume numbers without breaking standalone numeric titles", () => {
     expect(parseNumberedHebrewTitle("עוזרת הבית 1")).toEqual({
       baseTitle: "עוזרת הבית",
       orderHint: 1,
+    });
+    expect(parseNumberedHebrewTitle("עוזרת הבית (2)")).toEqual({
+      baseTitle: "עוזרת הבית",
+      orderHint: 2,
     });
     expect(parseNumberedHebrewTitle("הארי פוטר - ספר 3")).toEqual({
       baseTitle: "הארי פוטר",
@@ -41,6 +50,14 @@ describe("parseNumberedHebrewTitle", () => {
     });
     expect(parseNumberedHebrewTitle("1984")).toEqual({
       baseTitle: "1984",
+      orderHint: null,
+    });
+    expect(parseNumberedHebrewTitle("מלכוד 22")).toEqual({
+      baseTitle: "מלכוד 22",
+      orderHint: null,
+    });
+    expect(parseNumberedHebrewTitle("תחנה 11")).toEqual({
+      baseTitle: "תחנה 11",
       orderHint: null,
     });
   });
@@ -70,6 +87,17 @@ describe("isBookAlreadyInLibrary (series deduplication)", () => {
           englishTitle: "The Housemaid",
           seriesName: "עוזרת הבית",
           seriesOrder: 1,
+        },
+        lib
+      )
+    ).toBe(true);
+
+    // Asymmetric check: candidate "שלוש קומות 1" with seriesOrder: null matches existing "שלוש קומות"
+    expect(
+      isBookAlreadyInLibrary(
+        {
+          title: "שלוש קומות 1",
+          seriesOrder: null,
         },
         lib
       )
@@ -116,5 +144,34 @@ describe("buildSeriesContext (series-aware AI recommendations)", () => {
     expect(ctx.openLovedSeriesLines[0]).toContain("#2");
     expect(ctx.blockedSeriesNames.has("סדרה לא אהובה")).toBe(true);
     expect(ctx.readSeriesOrders.get("עוזרת הבית")?.has(1)).toBe(true);
+  });
+});
+
+describe("computeAvoidedAuthors & getModelCandidates", () => {
+  it("only blocks authors whose max rating is <= 5, preserving mixed-rating favorite authors", () => {
+    const books: LibraryBookInput[] = [
+      { title: "ספר א", author: "סופר אהוב", rating: 10, status: "read" },
+      { title: "ספר ב", author: "סופר אהוב", rating: 4, status: "read" },
+      { title: "ספר ג", author: "סופר שלא התחברתי", rating: 3, status: "read" },
+    ];
+    const avoided = computeAvoidedAuthors(books);
+    expect(avoided).toContain("סופר שלא התחברתי");
+    expect(avoided).not.toContain("סופר אהוב");
+  });
+
+  it("prepends process.env.GEMINI_MODEL even when customOrder is supplied", () => {
+    const prev = process.env.GEMINI_MODEL;
+    process.env.GEMINI_MODEL = "gemini-custom-test";
+    try {
+      const candidates = getModelCandidates([
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
+      ]);
+      expect(candidates[0]).toBe("gemini-custom-test");
+      expect(candidates).toContain("gemini-3.5-flash");
+    } finally {
+      if (prev === undefined) delete process.env.GEMINI_MODEL;
+      else process.env.GEMINI_MODEL = prev;
+    }
   });
 });

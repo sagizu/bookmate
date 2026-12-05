@@ -43,7 +43,7 @@ const SOURCE_LABELS: Record<string, { text: string; className: string }> = {
 
 const STATUS_LABELS: Record<BookStatus, string> = {
   read: "קראתי",
-  reading: "קורא/ת עכשיו",
+  reading: "קריאה עכשיו",
   want_to_read: "רוצה לקרוא",
 };
 
@@ -478,7 +478,7 @@ export function LibraryTab({
             [
               ["all", `הכל (${books.length})`],
               ["read", "קראתי"],
-              ["reading", "קורא/ת עכשיו"],
+              ["reading", "קריאה עכשיו"],
               ["want_to_read", "רוצה לקרוא"],
             ] as const
           ).map(([val, label]) => (
@@ -545,7 +545,7 @@ export function LibraryTab({
               <button
                 type="button"
                 onClick={() => setSearchText("")}
-                aria-label="נקה חיפוש"
+                aria-label="ניקוי חיפוש"
                 className="p-1 text-[#9B8F82] hover:text-[#231F1D] absolute left-2 top-2"
               >
                 <X className="w-4 h-4" />
@@ -557,7 +557,8 @@ export function LibraryTab({
             <button
               type="button"
               onClick={() => setGroupSeries((prev) => !prev)}
-              title={groupSeries ? "הצג כרשימה שטוחה" : "קבץ לפי סדרות"}
+              title={groupSeries ? "תצוגת רשימה שטוחה" : "קיבוץ לפי סדרות"}
+              aria-label={groupSeries ? "תצוגת רשימה שטוחה" : "קיבוץ לפי סדרות"}
               className={`h-10 px-2.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1 shrink-0 transition-colors ${
                 groupSeries
                   ? "bg-[#231F1D] text-white border-[#231F1D]"

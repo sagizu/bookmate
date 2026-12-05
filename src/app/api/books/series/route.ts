@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { GoogleGenAI, Type } from "@google/genai";
+import { verifyFirebaseIdToken } from "@/lib/auth-server";
 import {
+  findHebrewBookCover,
   mapGenreTextToCanonical,
   normalizeHebrew,
-  searchLibbyTelAviv,
-  searchSteimatzkyHebrew,
-  scoreSearchRelevance,
+  verifyLibbyBook,
 } from "@/lib/catalogs";
 import { generateWithFallback } from "@/lib/gemini";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
@@ -23,7 +23,36 @@ const seriesCache = new Map<
 >();
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T, idx: number) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  async function run() {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      results[idx] = await worker(items[idx], idx);
+    }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, items.length) }, () => run())
+  );
+  return results;
+}
+
 export async function GET(request: NextRequest) {
+  const user = await verifyFirebaseIdToken(
+    request.headers.get("authorization")
+  );
+  if (!user || (!user.isGuest && !user.emailVerified)) {
+    return NextResponse.json(
+      { error: "יש להתחבר מחדש כדי לחפש סדרות ספרים." },
+      { status: 401, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+
   const q = request.nextUrl.searchParams.get("q")?.trim().slice(0, 120) || "";
   if (q.length < 2) {
     return NextResponse.json(
@@ -37,22 +66,26 @@ export async function GET(request: NextRequest) {
   const cached = seriesCache.get(cacheKey);
   if (cached && cached.expiresAt > now) {
     return NextResponse.json(cached.data, {
-      headers: {
-        "Cache-Control": "public, s-maxage=86400, stale-while-revalidate=604800",
-      },
+      headers: { "Cache-Control": "private, max-age=3600" },
     });
   }
 
   const ip = getClientIp(request);
-  const rate = checkRateLimit(`series:${ip}`, 20, 10 * 60 * 1000);
-  if (!rate.allowed) {
+  const uidRate = checkRateLimit(
+    `series:uid:${user.uid}`,
+    user.isGuest ? 10 : 20,
+    10 * 60 * 1000
+  );
+  const ipRate = checkRateLimit(`series:ip:${ip}`, 25, 10 * 60 * 1000);
+  if (!uidRate.allowed || !ipRate.allowed) {
+    const retrySec = Math.max(uidRate.retryAfterSec, ipRate.retryAfterSec);
     return NextResponse.json(
-      { error: "בוצעו יותר מדי חיפושי סדרות. נסה/י שוב בעוד כמה דקות." },
+      { error: "בוצעו יותר מדי חיפושי סדרות. אפשר לנסות שוב בעוד כמה דקות." },
       {
         status: 429,
         headers: {
           "Cache-Control": "no-store",
-          "Retry-After": String(rate.retryAfterSec),
+          "Retry-After": String(retrySec),
         },
       }
     );
@@ -123,7 +156,8 @@ export async function GET(request: NextRequest) {
             },
           },
         }),
-      ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite"]
+      ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite"],
+      14_000
     );
 
     const rawText = (genRes.text || "{}").trim();
@@ -157,27 +191,27 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // Best-effort parallel cover & Libby ID enrichment (capped at first 8 books for speed)
-    const enrichedBooks: SeriesBookCandidate[] = await Promise.all(
-      rawBooks.map(async (b, idx) => {
+    // Throttled cover & Libby ID enrichment (max concurrency 4, Libby first -> Steimatzky only on miss)
+    const enrichedBooks: SeriesBookCandidate[] = await mapWithConcurrency(
+      rawBooks,
+      4,
+      async (b, idx) => {
         const cleanTitle = b.title!.trim().slice(0, 250);
         let coverUrl: string | null = null;
         let libbyId: string | null = null;
 
         if (idx < 8) {
           try {
-            const [libbyHits, steiHits] = await Promise.all([
-              searchLibbyTelAviv(cleanTitle, 3),
-              searchSteimatzkyHebrew(cleanTitle, 3),
-            ]);
-            const bestLibby = libbyHits.find(
-              (h) => scoreSearchRelevance(cleanTitle, h.title, h.author) >= 55
-            );
-            const bestStei = steiHits.find(
-              (h) => scoreSearchRelevance(cleanTitle, h.title, h.author) >= 55
-            );
-            libbyId = bestLibby?.libbyId || null;
-            coverUrl = bestLibby?.coverUrl || bestStei?.coverUrl || null;
+            const libby = await verifyLibbyBook(cleanTitle, author);
+            if (libby.found) {
+              libbyId = libby.libbyId;
+              coverUrl = libby.coverUrl;
+            }
+            if (!coverUrl) {
+              coverUrl = await findHebrewBookCover(cleanTitle, author, {
+                skipLibby: true,
+              });
+            }
           } catch {
             // Cover enrichment is purely best-effort
           }
@@ -202,7 +236,7 @@ export async function GET(request: NextRequest) {
           coverUrl,
           libbyId,
         };
-      })
+      }
     );
 
     const responseData: SeriesSearchResponse = {
@@ -222,14 +256,12 @@ export async function GET(request: NextRequest) {
     });
 
     return NextResponse.json(responseData, {
-      headers: {
-        "Cache-Control": "public, s-maxage=86400, stale-while-revalidate=604800",
-      },
+      headers: { "Cache-Control": "private, max-age=3600" },
     });
   } catch (err) {
     console.error("Series lookup error:", err);
     return NextResponse.json(
-      { error: "לא הצלחנו לטעון את הסדרה כרגע. נסה/י שוב בעוד רגע." },
+      { error: "לא הצלחנו לטעון את הסדרה כרגע. אפשר לנסות שוב בעוד רגע." },
       { status: 500, headers: { "Cache-Control": "no-store" } }
     );
   }

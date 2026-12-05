@@ -72,7 +72,7 @@ export function RatingPicker({
               onClick={() => onChange(null)}
               className="text-xs text-[#6C6259] hover:text-[#231F1D] underline"
             >
-              נקה
+              איפוס
             </button>
           )}
         </div>

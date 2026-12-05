@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
   LogOut,
   Smartphone,
   Trash2,
@@ -19,13 +20,17 @@ import {
   removeAllowedEmail,
 } from "@/lib/firestore-client";
 import { OWNER_EMAIL } from "@/lib/firebase";
-import type { AllowedEmailEntry } from "@/types/book";
+import type { AllowedEmailEntry, UserProfile } from "@/types/book";
+
+const STRICT_EMAIL_RE = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 
 interface FamilySettingsModalProps {
   open: boolean;
   userEmail: string | null;
   userName: string;
   isGuest: boolean;
+  bookCount: number;
+  householdProfiles: UserProfile[];
   onClose: () => void;
   onSignOut: () => Promise<void>;
   onUpgradeToGoogle: () => Promise<void>;
@@ -37,6 +42,8 @@ export function FamilySettingsModal({
   userEmail,
   userName,
   isGuest,
+  bookCount,
+  householdProfiles,
   onClose,
   onSignOut,
   onUpgradeToGoogle,
@@ -50,6 +57,40 @@ export function FamilySettingsModal({
   const [newLabel, setNewLabel] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmRemoveEmail, setConfirmRemoveEmail] = useState<string | null>(
+    null
+  );
+  const [confirmGuestSignOut, setConfirmGuestSignOut] = useState(false);
+
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  // Lock body scroll & handle Escape key (matching BookFormModal bottom sheet)
+  useEffect(() => {
+    if (!open) {
+      setConfirmRemoveEmail(null);
+      setConfirmGuestSignOut(false);
+      setError(null);
+      return;
+    }
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onCloseRef.current();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  // Auto-reset 2-tap member removal confirm after 3.5s
+  useEffect(() => {
+    if (!confirmRemoveEmail) return;
+    const t = setTimeout(() => setConfirmRemoveEmail(null), 3500);
+    return () => clearTimeout(t);
+  }, [confirmRemoveEmail]);
 
   useEffect(() => {
     if (!open || !isOwner) return;
@@ -66,7 +107,7 @@ export function FamilySettingsModal({
     e.preventDefault();
     setError(null);
     const cleaned = newEmail.trim().toLowerCase();
-    if (!cleaned || !cleaned.includes("@")) {
+    if (!cleaned || !STRICT_EMAIL_RE.test(cleaned)) {
       setError("יש להזין כתובת מייל תקינה של חשבון Google");
       return;
     }
@@ -85,31 +126,56 @@ export function FamilySettingsModal({
     }
   };
 
-  const handleRemove = async (email: string) => {
-    if (!window.confirm(`להסיר את שיתוף הספרייה עם ${email}?`)) return;
+  const handleRemoveClick = async (email: string) => {
+    if (confirmRemoveEmail !== email) {
+      setConfirmRemoveEmail(email);
+      return;
+    }
+    setConfirmRemoveEmail(null);
     try {
-      await removeAllowedEmail(email);
+      const matchedProfile = householdProfiles.find(
+        (p) => p.email?.toLowerCase() === email.toLowerCase()
+      );
+      await removeAllowedEmail(email, matchedProfile?.uid);
       setAllowed((prev) => prev.filter((item) => item.email !== email));
     } catch {
       setError("לא ניתן להסיר כרגע.");
     }
   };
 
+  const handleSignOutClick = () => {
+    if (isGuest && bookCount > 0 && !confirmGuestSignOut) {
+      setConfirmGuestSignOut(true);
+      return;
+    }
+    setConfirmGuestSignOut(false);
+    void onSignOut();
+  };
+
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-[2px] p-0 sm:p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-[2px] p-0 sm:p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="w-full max-w-md max-h-[90dvh] bg-[#FAF7F2] rounded-t-3xl sm:rounded-3xl shadow-2xl border border-[#EAE1D4] flex flex-col overflow-hidden">
-        <div className="flex items-center justify-between px-5 py-4 bg-white border-b border-[#EAE1D4]">
-          <h2 className="font-serif-he text-xl font-bold text-[#231F1D]">
-            הגדרות וחשבון
-          </h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="סגור"
-            className="p-2 rounded-full hover:bg-[#F4EFE7] text-[#6C6259]"
-          >
-            <X className="w-5 h-5" />
-          </button>
+        {/* Sticky Top Header with Mobile Drag Handle */}
+        <div className="bg-white border-b border-[#EAE1D4] px-5 pt-2.5 pb-3.5 shrink-0">
+          <div className="w-10 h-1 rounded-full bg-[#DDD2C3] mx-auto mb-2.5 sm:hidden" />
+          <div className="flex items-center justify-between">
+            <h2 className="font-serif-he text-xl font-bold text-[#231F1D]">
+              הגדרות וחשבון
+            </h2>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="סגירה"
+              className="p-2 rounded-full hover:bg-[#F4EFE7] text-[#6C6259]"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         <div className="p-5 overflow-y-auto space-y-5 safe-bottom">
@@ -128,7 +194,7 @@ export function FamilySettingsModal({
               </div>
               <button
                 type="button"
-                onClick={onSignOut}
+                onClick={handleSignOutClick}
                 className="px-3 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
               >
                 <LogOut className="w-3.5 h-3.5" />
@@ -136,14 +202,55 @@ export function FamilySettingsModal({
               </button>
             </div>
 
-            {isGuest && (
+            {confirmGuestSignOut && isGuest && (
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-2.5">
+                <div className="flex items-start gap-2 text-xs text-amber-900 leading-relaxed">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    יציאה ממצב אורח תנתק את הגישה ל-{bookCount} הספרים שנשמרו
+                    במכשיר זה. מומלץ לחבר לחשבון Google לפני היציאה.
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmGuestSignOut(false);
+                      void onUpgradeToGoogle();
+                    }}
+                    className="flex-1 h-9 rounded-lg bg-[#231F1D] text-white text-xs font-semibold"
+                  >
+                    חיבור ל-Google
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmGuestSignOut(false);
+                      void onSignOut();
+                    }}
+                    className="px-3 h-9 rounded-lg bg-red-600 text-white text-xs font-semibold"
+                  >
+                    יציאה בכל זאת
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmGuestSignOut(false)}
+                    className="px-2.5 h-9 rounded-lg bg-white border border-[#DED3C3] text-[#524942] text-xs font-medium"
+                  >
+                    ביטול
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {isGuest && !confirmGuestSignOut && (
               <button
                 type="button"
                 onClick={onUpgradeToGoogle}
                 className="w-full h-10 rounded-xl bg-[#231F1D] hover:bg-[#3A3431] text-white text-xs font-semibold flex items-center justify-center gap-2"
               >
                 <LogIn className="w-3.5 h-3.5" />
-                חבר לחשבון Google לשמירה בענן
+                חיבור לחשבון Google לשמירה בענן
               </button>
             )}
           </div>
@@ -152,10 +259,10 @@ export function FamilySettingsModal({
           <div className="bg-white rounded-2xl p-4 border border-[#EAE1D4] flex items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-bold text-[#231F1D]">
-                שתפו את BookMate עם חברים
+                שיתוף BookMate עם חברים
               </h3>
               <p className="text-xs text-[#6C6259] mt-0.5">
-                כל חבר מקבל ספרייה פרטית משלו (כאורח או עם Google).
+                ספרייה פרטית נפרדת לכל משתמש/ת (ללא התחברות או עם Google).
               </p>
             </div>
             <button
@@ -164,7 +271,7 @@ export function FamilySettingsModal({
               className="px-3.5 py-2.5 rounded-xl bg-[#B85038] hover:bg-[#973D28] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
             >
               <Share2 className="w-3.5 h-3.5" />
-              שתף
+              שיתוף
             </button>
           </div>
 
@@ -178,8 +285,8 @@ export function FamilySettingsModal({
                 </h3>
               </div>
               <p className="text-xs text-[#6C6259] leading-relaxed">
-                הוסף/י כאן את כתובת ה-Gmail של בן/בת הזוג כדי שתוכלו להציץ בספריות
-                אחד של השנייה (חברים ואורחים אחרים לעולם לא רואים את הספרים שלכם).
+                הוספת כתובת Gmail של בן/בת הזוג מאפשרת להציץ בספריות זה של זה
+                (חברים ואורחים אחרים לעולם לא רואים את הספרים שלכם).
               </p>
 
               <div className="space-y-1.5">
@@ -187,7 +294,7 @@ export function FamilySettingsModal({
                   <span className="truncate font-medium">{OWNER_EMAIL}</span>
                   <span className="text-[10px] font-semibold text-[#285D4D] inline-flex items-center gap-1 shrink-0">
                     <ShieldCheck className="w-3.5 h-3.5" />
-                    מנהל
+                    ניהול
                   </span>
                 </div>
 
@@ -196,31 +303,42 @@ export function FamilySettingsModal({
                     טוען...
                   </div>
                 ) : (
-                  allowed.map((entry) => (
-                    <div
-                      key={entry.id}
-                      className="flex items-center justify-between text-xs bg-[#FAF7F2] px-3 py-2 rounded-xl gap-2"
-                    >
-                      <div className="min-w-0">
-                        <p className="font-medium text-[#231F1D] truncate">
-                          {entry.email}
-                        </p>
-                        {entry.label && (
-                          <p className="text-[10px] text-[#6C6259]">
-                            {entry.label}
-                          </p>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleRemove(entry.email)}
-                        aria-label="הסר"
-                        className="p-1.5 rounded-lg text-red-600 hover:bg-red-50"
+                  allowed.map((entry) => {
+                    const isConfirming = confirmRemoveEmail === entry.email;
+                    return (
+                      <div
+                        key={entry.id}
+                        className="flex items-center justify-between text-xs bg-[#FAF7F2] px-3 py-2 rounded-xl gap-2"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))
+                        <div className="min-w-0">
+                          <p className="font-medium text-[#231F1D] truncate">
+                            {entry.email}
+                          </p>
+                          {entry.label && (
+                            <p className="text-[10px] text-[#6C6259]">
+                              {entry.label}
+                            </p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveClick(entry.email)}
+                          aria-label={`הסרת ${entry.email}`}
+                          className={`h-9 rounded-lg text-xs font-semibold inline-flex items-center justify-center transition-all shrink-0 ${
+                            isConfirming
+                              ? "px-2.5 bg-red-600 text-white"
+                              : "w-9 text-red-600 hover:bg-red-50"
+                          }`}
+                        >
+                          {isConfirming ? (
+                            "להסיר?"
+                          ) : (
+                            <Trash2 className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })
                 )}
               </div>
 
@@ -230,8 +348,8 @@ export function FamilySettingsModal({
                   dir="ltr"
                   value={newEmail}
                   onChange={(e) => setNewEmail(e.target.value)}
-                  placeholder="wife@gmail.com"
-                  className="w-full h-10 px-3 rounded-xl bg-[#FAF7F2] border border-[#DED3C3] focus:border-[#B85038] outline-none text-xs text-left"
+                  placeholder="name@gmail.com"
+                  className="w-full h-10 px-3 rounded-xl bg-[#FAF7F2] border border-[#DED3C3] focus:border-[#B85038] outline-none text-[16px] sm:text-xs text-left"
                 />
                 <div className="flex gap-2">
                   <input
@@ -239,7 +357,7 @@ export function FamilySettingsModal({
                     value={newLabel}
                     onChange={(e) => setNewLabel(e.target.value)}
                     placeholder="שם (אופציונלי)"
-                    className="flex-1 h-10 px-3 rounded-xl bg-[#FAF7F2] border border-[#DED3C3] focus:border-[#B85038] outline-none text-xs"
+                    className="flex-1 h-10 px-3 rounded-xl bg-[#FAF7F2] border border-[#DED3C3] focus:border-[#B85038] outline-none text-[16px] sm:text-xs"
                   />
                   <button
                     type="submit"
@@ -251,7 +369,7 @@ export function FamilySettingsModal({
                     ) : (
                       <UserPlus className="w-3.5 h-3.5" />
                     )}
-                    הוסף
+                    הוספה
                   </button>
                 </div>
                 {error && <p className="text-xs text-red-600">{error}</p>}
@@ -269,12 +387,12 @@ export function FamilySettingsModal({
             </div>
             <ul className="text-xs text-[#524942] space-y-1.5 leading-relaxed list-disc list-inside">
               <li>
-                <strong>באייפון (Safari):</strong> לחצו על כפתור השיתוף (ריבוע עם
-                חץ למעלה) ← <strong>&ldquo;הוסף למסך הבית&rdquo;</strong>.
+                <strong>באייפון (Safari):</strong> לחיצה על כפתור השיתוף (ריבוע עם
+                חץ למעלה) ← <strong>&ldquo;הוספה למסך הבית&rdquo;</strong>.
               </li>
               <li>
-                <strong>באנדרואיד (Chrome):</strong> לחצו על תפריט 3 הנקודות ←{" "}
-                <strong>&ldquo;התקן אפליקציה&rdquo;</strong>.
+                <strong>באנדרואיד (Chrome):</strong> לחיצה על תפריט 3 הנקודות ←{" "}
+                <strong>&ldquo;התקנת אפליקציה&rdquo;</strong>.
               </li>
             </ul>
           </div>

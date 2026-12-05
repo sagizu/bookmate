@@ -340,8 +340,10 @@ export async function dismissRecommendation(
   title: string,
   author: string
 ): Promise<void> {
+  const cleanTitle = title.trim().slice(0, 250);
+  if (!cleanTitle) return;
   await addDoc(collection(db, "users", uid, "dismissedRecommendations"), {
-    title: title.trim().slice(0, 250),
+    title: cleanTitle,
     author: author.trim().slice(0, 200),
     createdAt: serverTimestamp(),
   });
@@ -360,22 +362,48 @@ export async function fetchAllowedEmails(): Promise<AllowedEmailEntry[]> {
   });
 }
 
+const STRICT_EMAIL_RE = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+
 export async function addAllowedEmail(
   email: string,
   label: string
 ): Promise<void> {
   const normalized = email.trim().toLowerCase();
-  if (!normalized || !normalized.includes("@")) {
+  if (
+    normalized.length < 3 ||
+    normalized.length > 254 ||
+    !STRICT_EMAIL_RE.test(normalized)
+  ) {
     throw new Error("כתובת מייל לא תקינה");
   }
-  await setDoc(doc(db, "allowedEmails", normalized), {
+  const cleanLabel = label.trim().slice(0, 60) || "בן/בת משפחה";
+  const ref = doc(db, "allowedEmails", normalized);
+  const existing = await getDoc(ref);
+  if (existing.exists()) {
+    await updateDoc(ref, { label: cleanLabel });
+    return;
+  }
+  await setDoc(ref, {
     email: normalized,
-    label: label.trim().slice(0, 60) || "בן/בת משפחה",
+    label: cleanLabel,
     addedAt: serverTimestamp(),
   });
 }
 
-export async function removeAllowedEmail(email: string): Promise<void> {
+export async function removeAllowedEmail(
+  email: string,
+  memberUid?: string | null
+): Promise<void> {
   const normalized = email.trim().toLowerCase();
   await deleteDoc(doc(db, "allowedEmails", normalized));
+  if (memberUid) {
+    try {
+      await updateDoc(doc(db, "users", memberUid), {
+        isHousehold: false,
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // Best-effort: firestore.rules also re-checks allowedEmails on reads
+    }
+  }
 }

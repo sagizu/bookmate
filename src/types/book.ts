@@ -191,7 +191,7 @@ export const MOOD_OPTIONS: MoodOption[] = [
   },
   {
     id: "surprise",
-    label: "הפתע אותי",
+    label: "הפתעה",
     emoji: "✨",
     promptHint:
       "פנינים ספרותיות מפתיעות ופחות מובנות מאליהן שמתאימות בול לטעם האישי — הימנע מרבי-מכר נדושים מדי",
