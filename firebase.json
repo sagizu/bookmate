@@ -1,0 +1,20 @@
+{
+  "firestore": {
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json",
+    "location": "me-west1"
+  },
+  "auth": {
+    "providers": {
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "BookMate",
+        "supportEmail": "sagizu@gmail.com",
+        "authorizedRedirectUris": [
+          "https://bookmate-family-app.firebaseapp.com/__/auth/handler",
+          "https://bookmate-ivory.vercel.app",
+          "http://localhost:3000"
+        ]
+      }
+    }
+  }
+}

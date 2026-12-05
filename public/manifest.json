@@ -1,0 +1,20 @@
+{
+  "name": "BookMate - הספרייה האישית והמלצות AI",
+  "short_name": "BookMate",
+  "description": "ספריית הספרים האישית שלכם עם המלצות AI מותאמות לעברית ולליבי (בית אריאלה)",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF7F2",
+  "theme_color": "#B85038",
+  "orientation": "portrait",
+  "lang": "he",
+  "dir": "rtl",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

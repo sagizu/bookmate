@@ -1,0 +1,142 @@
+export type BookStatus = "read" | "reading" | "want_to_read";
+
+export type BookSource = "evrit" | "libby" | "print" | "other";
+
+export interface Book {
+  id: string;
+  title: string;
+  author: string;
+  coverUrl: string | null;
+  rating: number | null; // 1..10
+  status: BookStatus;
+  notes: string;
+  source: BookSource | null;
+  libbyId: string | null;
+  finishedAt: string | null; // YYYY-MM-DD
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface UserProfile {
+  uid: string;
+  displayName: string;
+  email: string;
+  photoURL: string | null;
+}
+
+export interface AllowedEmailEntry {
+  id: string; // lowercase email
+  email: string;
+  label: string;
+  addedAt: Date;
+}
+
+export interface DismissedRecommendation {
+  id: string;
+  title: string;
+  author: string;
+  createdAt: Date;
+}
+
+export interface SearchBookResult {
+  id: string;
+  title: string;
+  author: string;
+  coverUrl: string | null;
+  source: "libby" | "google_books" | "open_library";
+  libbyId?: string | null;
+  libbyAvailable?: boolean;
+  libbyCopies?: string;
+  libbyWaitDays?: number | null;
+  mediaType?: "ebook" | "audiobook";
+}
+
+export interface LibbyAvailability {
+  found: boolean;
+  isAvailable: boolean;
+  availableCopies: number;
+  ownedCopies: number;
+  estimatedWaitDays: number | null;
+  mediaType: "ebook" | "audiobook" | null;
+  libbyId: string | null;
+  matchedTitle: string | null;
+  coverUrl: string | null;
+  directUrl: string | null;
+  searchUrl: string;
+}
+
+export interface EvritAvailability {
+  verified: boolean;
+  directUrl: string | null;
+  searchUrl: string;
+}
+
+export interface RecommendationItem {
+  title: string;
+  author: string;
+  reason: string;
+  shortSynopsis: string;
+  genre: string;
+  basedOn: string[];
+  coverUrl: string | null;
+  libby: LibbyAvailability;
+  evrit: EvritAvailability;
+}
+
+export interface MoodOption {
+  id: string;
+  label: string;
+  emoji: string;
+  promptHint: string;
+}
+
+export const MOOD_OPTIONS: MoodOption[] = [
+  {
+    id: "gripping",
+    label: "סוחף ומרתק",
+    emoji: "🔥",
+    promptHint: "ספר סוחף שאי אפשר להניח מהיד, קצב טוב ועלילה מושכת",
+  },
+  {
+    id: "thriller",
+    label: "מתח ומסתורין",
+    emoji: "🕵️‍♀️",
+    promptHint: "ספר מתח, בלש או מתח פסיכולוגי חכם ומותח",
+  },
+  {
+    id: "light",
+    label: "קליל וכיפי",
+    emoji: "☀️",
+    promptHint: "ספר קליל, שנון, מהנה ונעים לקריאה, לא כבד מדי",
+  },
+  {
+    id: "emotional",
+    label: "מרגש ודרמטי",
+    emoji: "💛",
+    promptHint: "רומן עמוק, מרגש ואנושי עם דמויות חזקות שנשארות בלב",
+  },
+  {
+    id: "israeli",
+    label: "מקור ישראלי",
+    emoji: "🇮🇱",
+    promptHint: "ספרות מקור ישראלית שנכתבה במקור בעברית על ידי סופר/ת ישראלי/ת",
+  },
+  {
+    id: "short",
+    label: "קצר וקולע",
+    emoji: "⚡",
+    promptHint: "ספר קצר יחסית או נובלה איכותית שאפשר לסיים בכמה ערבים",
+  },
+  {
+    id: "nonfiction",
+    label: "עיון והשראה",
+    emoji: "🧠",
+    promptHint: "ספר עיון מרתק, ביוגרפיה, פסיכולוגיה, היסטוריה או מדע פופולרי בעברית",
+  },
+  {
+    id: "surprise",
+    label: "הפתע אותי",
+    emoji: "✨",
+    promptHint: "פנינה ספרותית מפתיעה שמתאימה במדויק לטעם האישי אך לא בהכרח הבחירה הכי צפויה",
+  },
+];

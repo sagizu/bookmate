@@ -1,0 +1,399 @@
+"use client";
+
+import { useState } from "react";
+import {
+  BookmarkPlus,
+  Check,
+  CheckCircle2,
+  Clock,
+  ExternalLink,
+  Loader2,
+  Sparkles,
+  ThumbsDown,
+  RefreshCw,
+} from "lucide-react";
+import { BookCover } from "@/components/BookCover";
+import {
+  MOOD_OPTIONS,
+  type Book,
+  type DismissedRecommendation,
+  type MoodOption,
+  type RecommendationItem,
+} from "@/types/book";
+
+interface RecommendationsTabProps {
+  books: Book[];
+  dismissed: DismissedRecommendation[];
+  getIdToken: () => Promise<string>;
+  onSaveWantToRead: (item: RecommendationItem) => Promise<void>;
+  onDismissItem: (item: RecommendationItem) => Promise<void>;
+}
+
+export function RecommendationsTab({
+  books,
+  dismissed,
+  getIdToken,
+  onSaveWantToRead,
+  onDismissItem,
+}: RecommendationsTabProps) {
+  const [selectedMood, setSelectedMood] = useState<MoodOption>(MOOD_OPTIONS[0]);
+  const [customNote, setCustomNote] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [recommendations, setRecommendations] = useState<RecommendationItem[]>(
+    []
+  );
+  const [modelUsed, setModelUsed] = useState<string | null>(null);
+  const [savedTitles, setSavedTitles] = useState<Set<string>>(new Set());
+
+  const ratedCount = books.filter(
+    (b) => b.status === "read" && b.rating !== null
+  ).length;
+
+  const handleRecommend = async (moodOverride?: MoodOption) => {
+    const mood = moodOverride || selectedMood;
+    if (moodOverride) setSelectedMood(moodOverride);
+
+    setLoading(true);
+    setError(null);
+
+    try {
+      const token = await getIdToken();
+      const res = await fetch("/api/recommend", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          books: books.map((b) => ({
+            title: b.title,
+            author: b.author,
+            rating: b.rating,
+            status: b.status,
+            notes: b.notes,
+          })),
+          dismissed: dismissed.map((d) => ({
+            title: d.title,
+            author: d.author,
+          })),
+          moodLabel: mood.label,
+          moodPromptHint: mood.promptHint,
+          customNote: customNote.trim(),
+        }),
+      });
+
+      const data = (await res.json()) as {
+        recommendations?: RecommendationItem[];
+        modelUsed?: string;
+        error?: string;
+      };
+
+      if (!res.ok) {
+        throw new Error(data.error || "שגיאה בקבלת המלצות");
+      }
+
+      setRecommendations(data.recommendations || []);
+      setModelUsed(data.modelUsed || null);
+      setSavedTitles(new Set());
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "לא הצלחנו ליצור המלצות כרגע."
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSave = async (item: RecommendationItem) => {
+    await onSaveWantToRead(item);
+    setSavedTitles((prev) => new Set(prev).add(item.title));
+  };
+
+  const handleDismiss = async (item: RecommendationItem) => {
+    setRecommendations((prev) => prev.filter((r) => r.title !== item.title));
+    await onDismissItem(item);
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Taste Profile Banner */}
+      <div className="bg-gradient-to-l from-[#B85038]/10 via-white to-[#D98A2B]/10 rounded-3xl p-4 border border-[#EAE1D4] space-y-3">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="font-serif-he text-xl font-bold text-[#231F1D] flex items-center gap-2">
+              <Sparkles className="w-5 h-5 text-[#B85038]" />
+              מה לקרוא עכשיו?
+            </h2>
+            <p className="text-xs text-[#6C6259] mt-1">
+              {ratedCount > 0
+                ? `ה-AI מנתח ${ratedCount} ספרים שדירגת (כולל הערות וציונים נמוכים) ובודק זמינות בעברית ובליבי בית אריאלה.`
+                : "בחרי מצב רוח לקבלת המלצות מעולות בעברית (ככל שתדרגי יותר ספרים בספרייה, ההמלצות יהיו מדויקות יותר)."}
+            </p>
+          </div>
+        </div>
+
+        {/* Mood / Style Grid */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          {MOOD_OPTIONS.map((mood) => {
+            const active = selectedMood.id === mood.id;
+            return (
+              <button
+                key={mood.id}
+                type="button"
+                onClick={() => setSelectedMood(mood)}
+                className={`px-3 py-2.5 rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all active:scale-95 ${
+                  active
+                    ? "bg-[#231F1D] text-white shadow-sm ring-2 ring-[#231F1D]/15"
+                    : "bg-white text-[#3B332E] border border-[#EAE1D4] hover:border-[#D4C5B2]"
+                }`}
+              >
+                <span className="text-sm">{mood.emoji}</span>
+                <span>{mood.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Optional Free Hint */}
+        <input
+          type="text"
+          value={customNote}
+          onChange={(e) => setCustomNote(e.target.value)}
+          placeholder="כיוון נוסף אופציונלי (למשל: כמו 'שלוש קומות', בלי אלימות, סיפור משפחתי...)"
+          className="w-full h-10 px-3.5 rounded-xl bg-white border border-[#DED3C3] focus:border-[#B85038] outline-none text-xs"
+        />
+
+        {/* Primary CTA */}
+        <button
+          type="button"
+          onClick={() => handleRecommend()}
+          disabled={loading}
+          className="w-full h-12 rounded-2xl bg-[#B85038] hover:bg-[#973D28] text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-sm transition-all active:scale-[0.99] disabled:opacity-70"
+        >
+          {loading ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              מחפש המלצות ומאמת בעברית ובליבי...
+            </>
+          ) : (
+            <>
+              <Sparkles className="w-4 h-4" />
+              תמליץ לי · {selectedMood.label}
+            </>
+          )}
+        </button>
+      </div>
+
+      {/* Error */}
+      {error && (
+        <div className="bg-red-50 border border-red-200 text-red-800 rounded-2xl p-4 text-xs leading-relaxed">
+          {error}
+        </div>
+      )}
+
+      {/* Loading Skeleton */}
+      {loading && (
+        <div className="space-y-3">
+          <div className="bg-white rounded-2xl p-4 border border-[#EAE1D4] text-center space-y-2">
+            <Loader2 className="w-6 h-6 text-[#B85038] animate-spin mx-auto" />
+            <p className="text-xs font-medium text-[#231F1D]">
+              בונה המלצות לפי הטעם האישי שלך...
+            </p>
+            <p className="text-[11px] text-[#6C6259]">
+              בודק במקביל את קטלוג ליבי (בית אריאלה) ואת אתר &ldquo;עברית&rdquo;
+            </p>
+          </div>
+          {[1, 2].map((n) => (
+            <div
+              key={n}
+              className="h-44 rounded-3xl bg-white/70 border border-[#EAE1D4] animate-pulse"
+            />
+          ))}
+        </div>
+      )}
+
+      {/* Recommendation Cards */}
+      {!loading && recommendations.length > 0 && (
+        <div className="space-y-3.5">
+          <div className="flex items-center justify-between px-1">
+            <p className="text-xs font-semibold text-[#6C6259]">
+              נמצאו {recommendations.length} המלצות מותאמות עבורך
+            </p>
+            <button
+              type="button"
+              onClick={() => handleRecommend()}
+              className="text-xs font-semibold text-[#B85038] inline-flex items-center gap-1 hover:underline"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              רענן המלצות
+            </button>
+          </div>
+
+          {recommendations.map((rec) => {
+            const isSaved = savedTitles.has(rec.title);
+            const libbyLink = rec.libby.directUrl || rec.libby.searchUrl;
+            const evritLink = rec.evrit.directUrl || rec.evrit.searchUrl;
+
+            return (
+              <article
+                key={`${rec.title}-${rec.author}`}
+                className="bg-white rounded-3xl p-4 border border-[#EAE1D4] shadow-xs space-y-3.5"
+              >
+                <div className="flex gap-3.5 items-start">
+                  <BookCover
+                    title={rec.title}
+                    author={rec.author}
+                    coverUrl={rec.coverUrl}
+                    size="md"
+                  />
+
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#FAF7F2] border border-[#EAE1D4] text-[#6C6259]">
+                        {rec.genre}
+                      </span>
+
+                      {/* Libby Live Status Badge */}
+                      {rec.libby.found && rec.libby.isAvailable && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#285D4D]/12 text-[#285D4D] inline-flex items-center gap-1">
+                          <CheckCircle2 className="w-3 h-3" />
+                          זמין עכשיו בליבי ({rec.libby.availableCopies}/
+                          {rec.libby.ownedCopies})
+                        </span>
+                      )}
+                      {rec.libby.found && !rec.libby.isAvailable && (
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 inline-flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          קיים בליבי
+                          {rec.libby.estimatedWaitDays
+                            ? ` (המתנה ~${rec.libby.estimatedWaitDays} ימים)`
+                            : " (בתור)"}
+                        </span>
+                      )}
+
+                      {/* e-vrit Verified Badge */}
+                      {rec.evrit.verified && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#2F4B8C]/12 text-[#2F4B8C] inline-flex items-center gap-1">
+                          <CheckCircle2 className="w-3 h-3" />
+                          אומת ב&ldquo;עברית&rdquo;
+                        </span>
+                      )}
+                    </div>
+
+                    <h3 className="font-serif-he text-lg font-bold text-[#231F1D] leading-snug">
+                      {rec.title}
+                    </h3>
+                    <p className="text-xs font-medium text-[#6C6259]">
+                      {rec.author}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Synopsis */}
+                <p className="text-xs text-[#3B332E] leading-relaxed">
+                  {rec.shortSynopsis}
+                </p>
+
+                {/* Personal AI Reason */}
+                <div className="bg-[#FAF7F2] rounded-2xl p-3 border border-[#EFE6D8] space-y-1.5">
+                  <p className="text-[11px] font-bold text-[#B85038] flex items-center gap-1">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    למה זה מתאים לך:
+                  </p>
+                  <p className="text-xs text-[#231F1D] leading-relaxed">
+                    {rec.reason}
+                  </p>
+                  {rec.basedOn.length > 0 && (
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {rec.basedOn.map((b) => (
+                        <span
+                          key={b}
+                          className="text-[10px] bg-white px-2 py-0.5 rounded-full border border-[#E5DACB] text-[#6C6259]"
+                        >
+                          על בסיס: {b}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Catalog Links (e-vrit & Libby Beit Ariela) */}
+                <div className="grid grid-cols-2 gap-2">
+                  <a
+                    href={evritLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="h-10 rounded-xl bg-[#2F4B8C] hover:bg-[#243B70] text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <span>
+                      {rec.evrit.directUrl
+                        ? 'פתח ב"עברית"'
+                        : 'חפש ב"עברית"'}
+                    </span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+
+                  <a
+                    href={libbyLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="h-10 rounded-xl bg-[#285D4D] hover:bg-[#1E473B] text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <span>
+                      {rec.libby.found
+                        ? "פתח בליבי (בית אריאלה)"
+                        : "חפש בליבי (בית אריאלה)"}
+                    </span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+
+                {/* Save / Dismiss Feedback */}
+                <div className="flex items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    disabled={isSaved}
+                    onClick={() => handleSave(rec)}
+                    className={`flex-1 h-9 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                      isSaved
+                        ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                        : "bg-[#FAF7F2] hover:bg-[#F1E9DD] text-[#231F1D] border border-[#E5DACB]"
+                    }`}
+                  >
+                    {isSaved ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        נשמר ל&ldquo;רוצה לקרוא&rdquo;
+                      </>
+                    ) : (
+                      <>
+                        <BookmarkPlus className="w-3.5 h-3.5 text-[#B85038]" />
+                        שמור ל&ldquo;רוצה לקרוא&rdquo;
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleDismiss(rec)}
+                    className="h-9 px-3 rounded-xl bg-white hover:bg-stone-100 text-[#6C6259] border border-[#EAE1D4] text-xs font-medium inline-flex items-center gap-1"
+                  >
+                    <ThumbsDown className="w-3.5 h-3.5" />
+                    לא מעניין
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+
+          {modelUsed && (
+            <p className="text-[10px] text-center text-[#9B8F82] pt-1">
+              מופעל ע&ldquo;י {modelUsed} · אימות חי מול קטלוג ליבי בית אריאלה ו&ldquo;עברית&rdquo;
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

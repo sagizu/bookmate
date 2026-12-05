@@ -1,0 +1,261 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (BookMate Family Library)
+// ===============================================================
+//
+// Database: Cloud Firestore Standard edition `(default)`
+// Auth: Firebase Auth with Google Sign-In (verified email required)
+// Access Model: Private household app.
+//   - Bootstrapped Owner: 'sagizu@gmail.com'
+//   - Household Members: Owner OR verified email present as lowercase
+//     document ID in `/allowedEmails/{emailId}`
+//
+// ---------------------------------------------------------------
+// Collection: /allowedEmails/{emailId}
+// Document ID: Lowercase email address (3..254 chars)
+// Fields:
+//   - email: string (required, immutable via doc ID match, lowercase, 3..254 chars, valid email)
+//   - label: string (optional, 0..60 chars) - friendly label for household member
+//   - addedAt: timestamp (optional, immutable once set) - when member was allowlisted
+//
+// ---------------------------------------------------------------
+// Collection: /users/{uid}
+// Document ID: Firebase Auth UID
+// Note: Contains household member email; access is strictly limited to
+//       verified household members (never public or general authenticated users).
+// Fields:
+//   - displayName: string (required, 1..100 chars) - display name
+//   - email: string (required, must equal request.auth.token.email, 3..254 chars)
+//   - photoURL: string | null (optional/nullable, <= 1500 chars, http(s) URL or empty)
+//   - updatedAt: timestamp (required) - last profile sync timestamp
+//
+// ---------------------------------------------------------------
+// Collection: /users/{uid}/books/{bookId}
+// Document ID: Auto-generated or client-provided book ID
+// Fields:
+//   - title: string (required, 1..250 chars) - book title
+//   - author: string (required, 0..200 chars) - book author
+//   - coverUrl: string | null (optional/nullable, <= 1500 chars, http(s) URL or empty)
+//   - rating: int | null (optional/nullable, integer 1..10)
+//   - status: string (required, enum: 'read' | 'reading' | 'want_to_read')
+//   - notes: string (required, 0..2000 chars) - personal notes / review
+//   - source: string | null (optional/nullable, enum: 'evrit' | 'libby' | 'print' | 'other')
+//   - libbyId: string | null (optional/nullable, <= 100 chars) - external Libby identifier
+//   - finishedAt: string | null (optional/nullable, <= 30 chars) - completion date string
+//   - createdAt: timestamp (required, immutable on update)
+//   - updatedAt: timestamp (required)
+//
+// ---------------------------------------------------------------
+// Collection: /users/{uid}/dismissedRecommendations/{recId}
+// Document ID: Auto-generated or deterministic recommendation key
+// Fields:
+//   - title: string (required, 1..250 chars)
+//   - author: string (required, 0..200 chars)
+//   - createdAt: timestamp (required)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions: Authentication & Authorization
+    // ===============================================================
+
+    // Check if the caller is signed in via Firebase Auth
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the caller is signed in with a verified email address
+    function isVerifiedAuth() {
+      return isAuthenticated() &&
+             request.auth.token.email is string &&
+             request.auth.token.email_verified == true;
+    }
+
+    // Check if the caller is the bootstrapped household owner/admin
+    function isOwner() {
+      return isVerifiedAuth() &&
+             request.auth.token.email.lower() == 'sagizu@gmail.com';
+    }
+
+    // Check if the caller is an authorized household member
+    function isHouseholdMember() {
+      return isOwner() ||
+             (isVerifiedAuth() &&
+              exists(/databases/$(database)/documents/allowedEmails/$(request.auth.token.email.lower())));
+    }
+
+    // Check if the caller is an authorized household member acting on their own UID
+    function isSelf(uid) {
+      return isHouseholdMember() && request.auth.uid == uid;
+    }
+
+    // ===============================================================
+    // Helper Functions: Schema & Field Validation
+    // ===============================================================
+
+    // Verify document contains only the allowed field names
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Verify all required fields are present
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Verify specified fields have not changed on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate string length bounds
+    function isStringInRange(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Validate email format
+    function isValidEmail(email) {
+      return email is string &&
+             email.size() >= 3 &&
+             email.size() <= 254 &&
+             email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    // Validate HTTP(S) URL format (blocks javascript:, data:, etc.)
+    function isValidHttpUrl(url) {
+      return url is string && url.matches('^https?://.+$');
+    }
+
+    // Validate optional/nullable HTTP(S) URL field (allows absent, null, empty string, or http(s) URL)
+    function isValidOptionalNullableUrl(data, field, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is string &&
+              data[field].size() <= maxLen &&
+              (data[field] == '' || isValidHttpUrl(data[field])));
+    }
+
+    // Validate optional/nullable string field with max length
+    function isValidOptionalNullableString(data, field, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update rules)
+    // ===============================================================
+
+    function isValidAllowedEmail(data, emailId) {
+      return hasOnlyAllowedFields(['email', 'label', 'addedAt']) &&
+             hasRequiredFields(['email']) &&
+             data.email is string &&
+             data.email == emailId &&
+             data.email == data.email.lower() &&
+             isValidEmail(data.email) &&
+             (!('label' in data) || isStringInRange(data.label, 0, 60)) &&
+             (!('addedAt' in data) || data.addedAt is timestamp);
+    }
+
+    function isValidUser(data) {
+      return hasOnlyAllowedFields(['displayName', 'email', 'photoURL', 'updatedAt']) &&
+             hasRequiredFields(['displayName', 'email', 'updatedAt']) &&
+             isStringInRange(data.displayName, 1, 100) &&
+             data.email is string &&
+             data.email == request.auth.token.email &&
+             isValidEmail(data.email) &&
+             isValidOptionalNullableUrl(data, 'photoURL', 1500) &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidBook(data) {
+      return hasOnlyAllowedFields([
+               'title', 'author', 'coverUrl', 'rating', 'status',
+               'notes', 'source', 'libbyId', 'finishedAt',
+               'createdAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields(['title', 'author', 'status', 'notes', 'createdAt', 'updatedAt']) &&
+             isStringInRange(data.title, 1, 250) &&
+             isStringInRange(data.author, 0, 200) &&
+             isValidOptionalNullableUrl(data, 'coverUrl', 1500) &&
+             (!('rating' in data) ||
+              data.rating == null ||
+              (data.rating is int && data.rating >= 1 && data.rating <= 10)) &&
+             data.status is string &&
+             data.status in ['read', 'reading', 'want_to_read'] &&
+             isStringInRange(data.notes, 0, 2000) &&
+             (!('source' in data) ||
+              data.source == null ||
+              (data.source is string && data.source in ['evrit', 'libby', 'print', 'other'])) &&
+             isValidOptionalNullableString(data, 'libbyId', 100) &&
+             isValidOptionalNullableString(data, 'finishedAt', 30) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidDismissedRecommendation(data) {
+      return hasOnlyAllowedFields(['title', 'author', 'createdAt']) &&
+             hasRequiredFields(['title', 'author', 'createdAt']) &&
+             isStringInRange(data.title, 1, 250) &&
+             isStringInRange(data.author, 0, 200) &&
+             data.createdAt is timestamp;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Household email allowlist (managed exclusively by the bootstrapped owner)
+    match /allowedEmails/{emailId} {
+      allow read: if isHouseholdMember();
+      allow create: if isOwner() &&
+                       isValidAllowedEmail(request.resource.data, emailId);
+      allow update: if isOwner() &&
+                       isValidAllowedEmail(request.resource.data, emailId) &&
+                       (!('addedAt' in resource.data) ||
+                        (('addedAt' in request.resource.data) &&
+                         request.resource.data.addedAt == resource.data.addedAt));
+      allow delete: if isOwner();
+    }
+
+    // Household user profiles (readable by household members, writable only by self)
+    match /users/{uid} {
+      allow read: if isHouseholdMember();
+      allow create: if isSelf(uid) &&
+                       isValidUser(request.resource.data);
+      allow update: if isSelf(uid) &&
+                       isValidUser(request.resource.data);
+      allow delete: if false;
+
+      // Personal book library (readable by household members, writable only by owner of library)
+      match /books/{bookId} {
+        allow read: if isHouseholdMember();
+        allow create: if isSelf(uid) &&
+                         isValidBook(request.resource.data);
+        allow update: if isSelf(uid) &&
+                         isValidBook(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['createdAt']) &&
+                         request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isSelf(uid);
+      }
+
+      // Per-user dismissed AI recommendations (private to the user; immutable once created)
+      match /dismissedRecommendations/{recId} {
+        allow read: if isSelf(uid);
+        allow create: if isSelf(uid) &&
+                         isValidDismissedRecommendation(request.resource.data);
+        allow update: if false;
+        allow delete: if isSelf(uid);
+      }
+    }
+
+    // Default deny catch-all for any unspecified collections or subcollections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
