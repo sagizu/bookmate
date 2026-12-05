@@ -12,6 +12,7 @@ import {
   Sparkles,
   ThumbsDown,
   RefreshCw,
+  X,
 } from "lucide-react";
 import { BookCover } from "@/components/BookCover";
 import {
@@ -58,6 +59,24 @@ export function RecommendationsTab({
     (b) => b.status === "read" && b.rating !== null
   ).length;
 
+  const topGenres = (() => {
+    const counts = new Map<string, number>();
+    for (const b of books) {
+      if (b.status === "read" && (b.rating ?? 0) >= 7 && b.genre) {
+        counts.set(b.genre, (counts.get(b.genre) || 0) + 1);
+      }
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([g]) => g);
+  })();
+
+  const topLovedBooks = books
+    .filter((b) => b.status === "read" && (b.rating ?? 0) >= 9)
+    .sort((a, b) => (b.finishedAt || "").localeCompare(a.finishedAt || ""))
+    .slice(0, 3);
+
   const handleRecommend = async (
     moodOverride?: MoodOption,
     isRefresh = false
@@ -96,6 +115,7 @@ export function RecommendationsTab({
             rating: b.rating,
             status: b.status,
             notes: b.notes,
+            finishedAt: b.finishedAt,
           })),
           dismissed: dismissed.map((d) => ({
             title: d.title,
@@ -186,10 +206,11 @@ export function RecommendationsTab({
           </div>
         </div>
 
-        {/* Mood / Style Grid */}
+        {/* Mood / Style Grid (8 moods in 2/4-col symmetry + featured full-width Surprise pill) */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {MOOD_OPTIONS.map((mood) => {
             const active = selectedMood.id === mood.id;
+            const isFeatured = mood.id === "surprise";
             return (
               <button
                 key={mood.id}
@@ -199,6 +220,8 @@ export function RecommendationsTab({
                   sessionSeenRef.current = [];
                 }}
                 className={`px-3 py-2.5 rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all active:scale-95 ${
+                  isFeatured ? "col-span-2 sm:col-span-4" : ""
+                } ${
                   active
                     ? "bg-[#231F1D] text-white shadow-sm ring-2 ring-[#231F1D]/15"
                     : "bg-white text-[#3B332E] border border-[#EAE1D4] hover:border-[#D4C5B2]"
@@ -211,17 +234,32 @@ export function RecommendationsTab({
           })}
         </div>
 
-        {/* Optional Free Hint */}
-        <input
-          type="text"
-          value={customNote}
-          onChange={(e) => {
-            setCustomNote(e.target.value);
-            sessionSeenRef.current = [];
-          }}
-          placeholder="כיוון נוסף אופציונלי (למשל: כמו 'שלוש קומות', בלי אלימות, סיפור משפחתי...)"
-          className="w-full h-10 px-3.5 rounded-xl bg-white border border-[#DED3C3] focus:border-[#B85038] outline-none text-[16px] sm:text-xs"
-        />
+        {/* Optional Free Hint with Clear Button */}
+        <div className="relative">
+          <input
+            type="text"
+            value={customNote}
+            onChange={(e) => {
+              setCustomNote(e.target.value);
+              sessionSeenRef.current = [];
+            }}
+            placeholder="כיוון נוסף אופציונלי (למשל: כמו 'שלוש קומות', בלי אלימות, סיפור משפחתי...)"
+            className="w-full h-10 pr-3.5 pl-9 rounded-xl bg-white border border-[#DED3C3] focus:border-[#B85038] outline-none text-[16px] sm:text-xs"
+          />
+          {customNote && (
+            <button
+              type="button"
+              onClick={() => {
+                setCustomNote("");
+                sessionSeenRef.current = [];
+              }}
+              aria-label="ניקוי כיוון נוסף"
+              className="p-1.5 text-[#9B8F82] hover:text-[#231F1D] absolute left-1.5 top-1.5"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
 
         {/* Quick Hint Chips */}
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
@@ -229,16 +267,26 @@ export function RecommendationsTab({
             "ספר קצר לסופ״ש",
             "מתח פסיכולוגי בלי אלימות קשה",
             "כמו הספר האחרון שדירגתי 9+",
-          ].map((hint) => (
-            <button
-              key={hint}
-              type="button"
-              onClick={() => setCustomNote(hint)}
-              className="text-[11px] whitespace-nowrap px-2.5 py-1 rounded-full bg-white/90 hover:bg-white border border-[#E5DACB] text-[#6C6259]"
-            >
-              {hint}
-            </button>
-          ))}
+          ].map((hint) => {
+            const selected = customNote.trim() === hint;
+            return (
+              <button
+                key={hint}
+                type="button"
+                onClick={() => {
+                  setCustomNote(selected ? "" : hint);
+                  sessionSeenRef.current = [];
+                }}
+                className={`text-[11px] whitespace-nowrap px-2.5 py-1 rounded-full border transition-colors ${
+                  selected
+                    ? "bg-[#B85038]/12 border-[#B85038] text-[#973D28] font-semibold"
+                    : "bg-white/90 hover:bg-white border-[#E5DACB] text-[#6C6259]"
+                }`}
+              >
+                {hint}
+              </button>
+            );
+          })}
         </div>
 
         {/* Primary CTA */}
@@ -269,6 +317,43 @@ export function RecommendationsTab({
       {error && (
         <div className="bg-red-50 border border-red-200 text-red-800 rounded-2xl p-4 text-xs leading-relaxed">
           {error}
+        </div>
+      )}
+
+      {/* Pre-search Taste Preview (avoids blank canvas before first run) */}
+      {!loading && recommendations.length === 0 && !error && (
+        <div className="bg-white rounded-3xl p-4 border border-[#EAE1D4] space-y-2.5">
+          <p className="text-xs font-bold text-[#231F1D]">
+            איך ה-AI יבנה את ההמלצות?
+          </p>
+          {topLovedBooks.length > 0 || topGenres.length > 0 ? (
+            <div className="space-y-2 text-xs text-[#524942]">
+              {topGenres.length > 0 && (
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-[#6C6259]">ז&apos;אנרים מובילים:</span>
+                  {topGenres.map((g) => (
+                    <span
+                      key={g}
+                      className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-[#B85038]/10 text-[#973D28]"
+                    >
+                      {g}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {topLovedBooks.length > 0 && (
+                <p className="leading-relaxed">
+                  <span className="text-[#6C6259]">ספרי מופת אחרונים (9–10): </span>
+                  {topLovedBooks.map((b) => `"${b.title}"`).join(", ")}
+                </p>
+              )}
+            </div>
+          ) : (
+            <p className="text-xs text-[#6C6259] leading-relaxed">
+              בחירת מצב רוח למעלה תייצר 6 המלצות אמיתיות בעברית עם בדיקת זמינות
+              חיה בליבי (בית אריאלה) וקישורים ישירים ל&ldquo;עברית&rdquo; ו-Goodreads.
+            </p>
+          )}
         </div>
       )}
 

@@ -109,11 +109,13 @@ export async function GET(request: NextRequest) {
 - seriesName: שם הסדרה הרשמי בעברית
 - author: שם הסופר/ת בעברית
 - genre: בחר בדיוק אחד מתוך: ${BOOK_GENRES.join(" | ")}
+- originalLanguage: "he" / "en" / "other"
+- hasOfficialEnglishEdition: true רק אם הסדרה יצאה רשמית באנגלית (מקור אנגלי או תרגום אנגלי רשמי). לעולם אל תמציא תרגום מילולי!
 - books: מערך מסודר של עד 15 ספרים מרכזיים בסדרה:
   - order: מספר הכרך (1, 2, 3...)
   - title: שם הספר הרשמי בעברית
   - pages: מספר עמודים משוער במהדורה העברית (שלם)
-  - englishTitle: השם הרשמי באנגלית (או "" אם ספר ישראלי שלא תורגם)
+  - englishTitle: השם הרשמי באנגלית (או "" אם hasOfficialEnglishEdition=false)
   - englishAuthor: שם הסופר/ת באנגלית (או "" אם לא רלוונטי)`;
 
     const { result: genRes } = await generateWithFallback(
@@ -131,6 +133,8 @@ export async function GET(request: NextRequest) {
                 seriesName: { type: Type.STRING },
                 author: { type: Type.STRING },
                 genre: { type: Type.STRING },
+                originalLanguage: { type: Type.STRING },
+                hasOfficialEnglishEdition: { type: Type.BOOLEAN },
                 books: {
                   type: Type.ARRAY,
                   items: {
@@ -152,7 +156,14 @@ export async function GET(request: NextRequest) {
                   },
                 },
               },
-              required: ["seriesName", "author", "genre", "books"],
+              required: [
+                "seriesName",
+                "author",
+                "genre",
+                "originalLanguage",
+                "hasOfficialEnglishEdition",
+                "books",
+              ],
             },
           },
         }),
@@ -166,6 +177,8 @@ export async function GET(request: NextRequest) {
       seriesName?: string;
       author?: string;
       genre?: string;
+      originalLanguage?: string;
+      hasOfficialEnglishEdition?: boolean;
       books?: Array<{
         order?: number;
         title?: string;
@@ -178,6 +191,8 @@ export async function GET(request: NextRequest) {
     const seriesName = parsed.seriesName?.trim().slice(0, 150) || q;
     const author = parsed.author?.trim().slice(0, 200) || "";
     const genre = mapGenreTextToCanonical(parsed.genre);
+    const isHebrewWithoutEnglish =
+      parsed.originalLanguage === "he" && !parsed.hasOfficialEnglishEdition;
 
     const rawBooks = (parsed.books || [])
       .filter((b) => Boolean(b?.title?.trim()))
@@ -199,6 +214,7 @@ export async function GET(request: NextRequest) {
         const cleanTitle = b.title!.trim().slice(0, 250);
         let coverUrl: string | null = null;
         let libbyId: string | null = null;
+        let verifiedInHebrew = false;
 
         if (idx < 8) {
           try {
@@ -206,11 +222,13 @@ export async function GET(request: NextRequest) {
             if (libby.found) {
               libbyId = libby.libbyId;
               coverUrl = libby.coverUrl;
+              verifiedInHebrew = true;
             }
             if (!coverUrl) {
               coverUrl = await findHebrewBookCover(cleanTitle, author, {
                 skipLibby: true,
               });
+              if (coverUrl) verifiedInHebrew = true;
             }
           } catch {
             // Cover enrichment is purely best-effort
@@ -227,14 +245,23 @@ export async function GET(request: NextRequest) {
             ? Math.round(b.pages)
             : null;
 
+        const englishTitle = isHebrewWithoutEnglish
+          ? null
+          : b.englishTitle?.trim().slice(0, 250) || null;
+        const englishAuthor =
+          englishTitle && b.englishAuthor?.trim()
+            ? b.englishAuthor.trim().slice(0, 200)
+            : null;
+
         return {
           order,
           title: cleanTitle,
           pages,
-          englishTitle: b.englishTitle?.trim().slice(0, 250) || null,
-          englishAuthor: b.englishAuthor?.trim().slice(0, 200) || null,
+          englishTitle,
+          englishAuthor,
           coverUrl,
           libbyId,
+          verifiedInHebrew: idx < 8 ? verifiedInHebrew : undefined,
         };
       }
     );

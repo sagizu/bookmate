@@ -137,25 +137,37 @@ describe("buildSeriesContext (series-aware AI recommendations)", () => {
         rating: 3,
         status: "read",
       },
+      {
+        title: "ספר שנטשתי 1",
+        author: "סופר ג",
+        seriesName: "סדרה שננטשה",
+        seriesOrder: 1,
+        rating: null,
+        status: "dnf",
+      },
     ];
 
     const ctx = buildSeriesContext(books);
     expect(ctx.openLovedSeriesLines).toHaveLength(1);
     expect(ctx.openLovedSeriesLines[0]).toContain("#2");
     expect(ctx.blockedSeriesNames.has("סדרה לא אהובה")).toBe(true);
+    expect(ctx.blockedSeriesNames.has("סדרה שננטשה")).toBe(true);
+    expect(ctx.readSeriesOrders.has("סדרה שננטשה")).toBe(false);
     expect(ctx.readSeriesOrders.get("עוזרת הבית")?.has(1)).toBe(true);
   });
 });
 
 describe("computeAvoidedAuthors & getModelCandidates", () => {
-  it("only blocks authors whose max rating is <= 5, preserving mixed-rating favorite authors", () => {
+  it("blocks <=5 and DNF authors while preserving mixed-rating favorite authors", () => {
     const books: LibraryBookInput[] = [
       { title: "ספר א", author: "סופר אהוב", rating: 10, status: "read" },
       { title: "ספר ב", author: "סופר אהוב", rating: 4, status: "read" },
       { title: "ספר ג", author: "סופר שלא התחברתי", rating: 3, status: "read" },
+      { title: "ספר ד", author: "סופר שננטש", rating: null, status: "dnf" },
     ];
     const avoided = computeAvoidedAuthors(books);
     expect(avoided).toContain("סופר שלא התחברתי");
+    expect(avoided).toContain("סופר שננטש");
     expect(avoided).not.toContain("סופר אהוב");
   });
 

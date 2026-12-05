@@ -1,4 +1,4 @@
-export type BookStatus = "read" | "reading" | "want_to_read";
+export type BookStatus = "read" | "reading" | "want_to_read" | "dnf";
 
 export type BookSource = "evrit" | "libby" | "print" | "other";
 
@@ -46,6 +46,7 @@ export interface SeriesBookCandidate {
   englishAuthor: string | null;
   coverUrl: string | null;
   libbyId: string | null;
+  verifiedInHebrew?: boolean;
 }
 
 export interface SeriesSearchResponse {

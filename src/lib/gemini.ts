@@ -26,8 +26,9 @@ export interface LibraryBookInput {
   seriesName?: string | null;
   seriesOrder?: number | null;
   rating: number | null;
-  status: "read" | "reading" | "want_to_read";
+  status: "read" | "reading" | "want_to_read" | "dnf";
   notes?: string;
+  finishedAt?: string | null;
 }
 
 export interface RecommendRequestInput {
@@ -125,22 +126,28 @@ export async function generateWithFallback<T>(
 }
 
 /**
- * Only avoid an author if they have at least one disliked book (<=5)
+ * Only avoid an author if they have at least one disliked (<=5) or DNF book
  * AND no liked/loved books (>=7) — preventing a single miss from blocking a favorite author.
  */
 export function computeAvoidedAuthors(books: LibraryBookInput[]): string[] {
   const authorRatings = new Map<string, { display: string; max: number; min: number }>();
   for (const b of books) {
-    if (b.status !== "read" || b.rating === null) continue;
+    const effectiveRating =
+      b.status === "dnf" ? (b.rating ?? 2) : b.status === "read" ? b.rating : null;
+    if (effectiveRating === null) continue;
     const display = b.author.trim();
     const norm = normalizeHebrew(display);
     if (!norm) continue;
     const entry = authorRatings.get(norm);
     if (!entry) {
-      authorRatings.set(norm, { display, max: b.rating, min: b.rating });
+      authorRatings.set(norm, {
+        display,
+        max: effectiveRating,
+        min: effectiveRating,
+      });
     } else {
-      entry.max = Math.max(entry.max, b.rating);
-      entry.min = Math.min(entry.min, b.rating);
+      entry.max = Math.max(entry.max, effectiveRating);
+      entry.min = Math.min(entry.min, effectiveRating);
     }
   }
   const avoided: string[] = [];
@@ -154,19 +161,24 @@ export function computeAvoidedAuthors(books: LibraryBookInput[]): string[] {
 
 function formatBooksSection(
   label: string,
-  books: LibraryBookInput[]
+  books: LibraryBookInput[],
+  markRecentTopN = 0
 ): string {
   if (books.length === 0) return "";
-  const lines = books.map((b) => {
+  const lines = books.map((b, idx) => {
     const seriesPart = b.seriesName
       ? ` [סדרה: ${b.seriesName}${b.seriesOrder ? ` #${b.seriesOrder}` : ""}]`
       : "";
     const genrePart = b.genre?.trim() ? ` (${b.genre.trim()})` : "";
     const ratingPart = b.rating ? ` [ציון: ${b.rating}/10]` : "";
+    const recentPart =
+      markRecentTopN > 0 && idx < markRecentTopN && b.finishedAt
+        ? ` [נקרא לאחרונה: ${b.finishedAt}]`
+        : "";
     const notePart = b.notes?.trim()
       ? ` — הערה: "${b.notes.trim().slice(0, 220)}"`
       : "";
-    return `- "${b.title}" מאת ${b.author || "לא צוין"}${seriesPart}${genrePart}${ratingPart}${notePart}`;
+    return `- "${b.title}" מאת ${b.author || "לא צוין"}${seriesPart}${genrePart}${ratingPart}${recentPart}${notePart}`;
   });
   return `### ${label}:\n${lines.join("\n")}\n`;
 }
@@ -215,10 +227,11 @@ export function buildSeriesContext(books: LibraryBookInput[]): SeriesContextSumm
 
   for (const [normS, info] of bySeries.entries()) {
     const readInSeries = info.books.filter((b) => b.status === "read");
+    const hasDnf = info.books.some((b) => b.status === "dnf");
     const hasDisliked = readInSeries.some(
       (b) => b.rating !== null && b.rating <= 5
     );
-    if (hasDisliked) {
+    if (hasDnf || hasDisliked) {
       blockedSeriesNames.add(normS);
       continue;
     }
@@ -360,12 +373,15 @@ export async function generateRecommendations(
   const ai = new GoogleGenAI({ apiKey });
 
   const readBooks = input.books.filter((b) => b.status === "read");
-  const loved = readBooks.filter((b) => (b.rating ?? 0) >= 9);
-  const liked = readBooks.filter(
-    (b) => (b.rating ?? 0) >= 7 && (b.rating ?? 0) <= 8
-  );
+  const loved = readBooks
+    .filter((b) => (b.rating ?? 0) >= 9)
+    .sort((a, b) => (b.finishedAt || "").localeCompare(a.finishedAt || ""));
+  const liked = readBooks
+    .filter((b) => (b.rating ?? 0) >= 7 && (b.rating ?? 0) <= 8)
+    .sort((a, b) => (b.finishedAt || "").localeCompare(a.finishedAt || ""));
   const neutral = readBooks.filter((b) => (b.rating ?? 0) === 6);
   const disliked = readBooks.filter((b) => b.rating !== null && b.rating <= 5);
+  const dnfBooks = input.books.filter((b) => b.status === "dnf");
   const unratedRead = readBooks.filter((b) => b.rating === null);
   const currentlyReading = input.books.filter((b) => b.status === "reading");
   const wantToRead = input.books.filter((b) => b.status === "want_to_read");
@@ -406,13 +422,17 @@ export async function generateRecommendations(
     seriesCtx.openLovedSeriesLines.length > 0
       ? `### סדרות אהובות פתוחות להמשך ישיר (שלב 1-2 לכל היותר אם מתאים למצב הרוח ויצא בעברית):\n${seriesCtx.openLovedSeriesLines.join("\n")}\n`
       : "",
-    formatBooksSection("אהב/ה מאוד (ציון 9-10 — ספרי מופת אישיים)", loved),
-    formatBooksSection("אהב/ה (ציון 7-8)", liked),
-    formatBooksSection("אהב/ה במידה בינונית (ציון 6)", neutral),
-    formatBooksSection("פחות התחבר/ה (ציון 1-5 — להימנע מהסגנון הזה!)", disliked),
+    formatBooksSection("אהובים מאוד (ציון 9-10 — מסודרים מהאחרון שנקרא)", loved, 3),
+    formatBooksSection("אהובים (ציון 7-8)", liked),
+    formatBooksSection("אהובים במידה בינונית (ציון 6)", neutral),
+    formatBooksSection("פחות התחברתי (ציון 1-5 — להימנע מהסגנון הזה!)", disliked),
+    formatBooksSection("נטשתי באמצע (לא סיימתי — להימנע מהסגנון ומהסדרה!)", dnfBooks),
     formatBooksSection("נקרא ללא ציון", unratedRead),
-    formatBooksSection("קורא/ת כרגע", currentlyReading),
-    formatBooksSection("כבר ברשימת 'רוצה לקרוא'", wantToRead),
+    formatBooksSection("בקריאה כרגע", currentlyReading),
+    formatBooksSection(
+      "כבר ברשימת 'רוצה לקרוא' (אין להמליץ עליהם שוב, אך משקפים כיוונים מסקרנים עכשיו)",
+      wantToRead
+    ),
   ]
     .filter(Boolean)
     .join("\n");

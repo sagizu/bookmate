@@ -47,6 +47,7 @@ const STATUS_OPTIONS: Array<{ value: BookStatus; label: string; short: string }>
   { value: "read", label: "קראתי", short: "קראתי" },
   { value: "reading", label: "קריאה עכשיו", short: "בקריאה" },
   { value: "want_to_read", label: "רוצה לקרוא", short: "רוצה" },
+  { value: "dnf", label: "נטשתי באמצע", short: "נטשתי" },
 ];
 
 const SOURCE_OPTIONS: Array<{ value: BookSource; label: string }> = [
@@ -70,6 +71,7 @@ interface SeriesDraftItem {
   englishAuthor: string | null;
   coverUrl: string | null;
   libbyId: string | null;
+  verifiedInHebrew?: boolean;
   selected: boolean;
   alreadyInLibrary: boolean;
   status: BookStatus;
@@ -425,9 +427,13 @@ export function BookFormModal({
     setShowDropdown(false);
   };
 
-  const handleSearchSeries = async (e?: React.FormEvent) => {
+  const handleSearchSeries = async (
+    e?: React.FormEvent,
+    overrideQuery?: string
+  ) => {
     e?.preventDefault();
-    const q = seriesQuery.trim();
+    const q = (overrideQuery ?? seriesQuery).trim();
+    if (overrideQuery !== undefined) setSeriesQuery(overrideQuery);
     if (q.length < 2) {
       setSeriesError("יש להזין שם סדרה לחיפוש (למשל: טרילוגיית החוק הראשון)");
       return;
@@ -481,6 +487,7 @@ export function BookFormModal({
           englishAuthor: b.englishAuthor,
           coverUrl: b.coverUrl,
           libbyId: b.libbyId,
+          verifiedInHebrew: b.verifiedInHebrew,
           selected: !exists,
           alreadyInLibrary: exists,
           status: "read",
@@ -777,9 +784,24 @@ export function BookFormModal({
                       className="w-full h-11 pr-10 pl-10 rounded-xl bg-white border border-[#DED3C3] focus:border-[#B85038] focus:ring-2 focus:ring-[#B85038]/15 outline-none text-[16px] sm:text-sm"
                     />
                     <Search className="w-4 h-4 text-[#9B8F82] absolute right-3.5 top-3.5" />
-                    {searching && (
+                    {searching ? (
                       <Loader2 className="w-4 h-4 text-[#B85038] animate-spin absolute left-3.5 top-3.5" />
-                    )}
+                    ) : searchQuery ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          searchAbortRef.current?.abort();
+                          setSearchQuery("");
+                          setSearchResults([]);
+                          setSuggestions([]);
+                          setShowDropdown(false);
+                        }}
+                        aria-label="ניקוי חיפוש"
+                        className="p-1.5 text-[#9B8F82] hover:text-[#231F1D] absolute left-2 top-2"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    ) : null}
                   </div>
 
                   {showDropdown &&
@@ -877,7 +899,15 @@ export function BookFormModal({
                       type="text"
                       required
                       value={title}
-                      onChange={(e) => setTitle(e.target.value)}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setTitle(next);
+                        metaAbortRef.current?.abort();
+                        setDetectingMeta(false);
+                        setEnglishTitle(null);
+                        setEnglishAuthor(null);
+                        setLibbyId(null);
+                      }}
                       placeholder="למשל: שלוש קומות"
                       className="w-full h-10 px-3 rounded-xl bg-[#FAF7F2] border border-[#E5DACB] focus:border-[#B85038] outline-none text-[16px] sm:text-sm font-medium"
                     />
@@ -1029,15 +1059,17 @@ export function BookFormModal({
                 <label className="text-sm font-medium text-[#231F1D]">
                   סטטוס
                 </label>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {STATUS_OPTIONS.map((opt) => (
                     <button
                       key={opt.value}
                       type="button"
                       onClick={() => setStatus(opt.value)}
-                      className={`h-10 rounded-xl text-sm font-medium transition-all ${
+                      className={`h-10 rounded-xl text-xs sm:text-sm font-medium transition-all ${
                         status === opt.value
-                          ? "bg-[#231F1D] text-white shadow-sm"
+                          ? opt.value === "dnf"
+                            ? "bg-amber-700 text-white shadow-sm"
+                            : "bg-[#231F1D] text-white shadow-sm"
                           : "bg-white text-[#524942] border border-[#EAE1D4] hover:bg-[#F4EFE7]"
                       }`}
                     >
@@ -1245,6 +1277,49 @@ export function BookFormModal({
                       </div>
                     </div>
 
+                    {/* Series Genre & Source Selectors */}
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[11px] text-[#6C6259] block mb-0.5">
+                          ז&apos;אנר הסדרה
+                        </label>
+                        <select
+                          value={seriesDraftGenre || ""}
+                          onChange={(e) =>
+                            setSeriesDraftGenre(e.target.value || null)
+                          }
+                          className="w-full h-9 px-2 rounded-lg bg-[#FAF7F2] border border-[#E5DACB] text-[16px] sm:text-xs outline-none"
+                        >
+                          <option value="">ללא ז&apos;אנר</option>
+                          {BOOK_GENRES.map((g) => (
+                            <option key={g} value={g}>
+                              {g}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-[11px] text-[#6C6259] block mb-0.5">
+                          מקור קריאה
+                        </label>
+                        <select
+                          value={seriesDraftSource || ""}
+                          onChange={(e) =>
+                            setSeriesDraftSource(
+                              (e.target.value as BookSource) || null
+                            )
+                          }
+                          className="w-full h-9 px-2 rounded-lg bg-[#FAF7F2] border border-[#E5DACB] text-[16px] sm:text-xs outline-none"
+                        >
+                          {SOURCE_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
                     {/* Bulk status quick buttons */}
                     <div className="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-[#F4EFE7]">
                       <span className="text-[11px] font-semibold text-[#6C6259]">
@@ -1283,20 +1358,32 @@ export function BookFormModal({
                           }`}
                         >
                           <div className="flex items-start gap-2.5">
-                            <input
-                              type="checkbox"
-                              checked={item.selected}
-                              onChange={(e) =>
+                            <button
+                              type="button"
+                              role="checkbox"
+                              aria-checked={item.selected}
+                              aria-label={`בחירת ${item.title || `ספר ${item.order}`}`}
+                              onClick={() =>
                                 setSeriesItems((prev) =>
                                   prev.map((x) =>
                                     x.key === item.key
-                                      ? { ...x, selected: e.target.checked }
+                                      ? { ...x, selected: !x.selected }
                                       : x
                                   )
                                 )
                               }
-                              className="mt-1 w-4 h-4 accent-[#B85038] shrink-0"
-                            />
+                              className="min-h-[36px] min-w-[36px] -m-1.5 flex items-center justify-center shrink-0"
+                            >
+                              <span
+                                className={`w-6 h-6 rounded-lg border-2 flex items-center justify-center transition-colors ${
+                                  item.selected
+                                    ? "bg-[#B85038] border-[#B85038] text-white"
+                                    : "bg-white border-[#CFC3B3]"
+                                }`}
+                              >
+                                {item.selected && <Check className="w-3.5 h-3.5" />}
+                              </span>
+                            </button>
 
                             <BookCover
                               title={item.title || `ספר ${item.order}`}
@@ -1336,6 +1423,11 @@ export function BookFormModal({
                                 {item.pages && (
                                   <span className="text-[10px] text-[#6C6259]">
                                     {item.pages} עמ׳
+                                  </span>
+                                )}
+                                {item.verifiedInHebrew === false && (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                                    טרם אומת בעברית
                                   </span>
                                 )}
                               </div>
@@ -1451,7 +1543,7 @@ export function BookFormModal({
                         <button
                           key={ex}
                           type="button"
-                          onClick={() => setSeriesQuery(ex)}
+                          onClick={() => void handleSearchSeries(undefined, ex)}
                           className="text-[11px] font-medium px-3 py-1.5 rounded-full bg-[#FAF7F2] hover:bg-[#F1E9DD] border border-[#E5DACB] text-[#231F1D]"
                         >
                           {ex}

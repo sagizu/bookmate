@@ -42,7 +42,31 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const body = (await request.json()) as Partial<RecommendRequestInput>;
+    // Enforce 100 KB payload limit before JSON parsing
+    const contentLength = Number(request.headers.get("content-length") || "0");
+    if (contentLength > 100 * 1024) {
+      return NextResponse.json(
+        { error: "הבקשה גדולה מדי לעיבוד." },
+        { status: 413 }
+      );
+    }
+    const rawBody = await request.text();
+    if (Buffer.byteLength(rawBody, "utf8") > 100 * 1024) {
+      return NextResponse.json(
+        { error: "הבקשה גדולה מדי לעיבוד." },
+        { status: 413 }
+      );
+    }
+    let body: Partial<RecommendRequestInput>;
+    try {
+      body = JSON.parse(rawBody) as Partial<RecommendRequestInput>;
+    } catch {
+      return NextResponse.json(
+        { error: "גוף הבקשה אינו תקין." },
+        { status: 400 }
+      );
+    }
+
     if (!body.moodLabel || !body.moodPromptHint) {
       return NextResponse.json(
         { error: "יש לבחור מצב רוח או סגנון להמלצה." },
@@ -75,10 +99,16 @@ export async function POST(request: NextRequest) {
               ? Math.round(b.rating)
               : null,
           status:
-            b?.status === "reading" || b?.status === "want_to_read"
+            b?.status === "reading" ||
+            b?.status === "want_to_read" ||
+            b?.status === "dnf"
               ? b.status
               : "read",
           notes: typeof b?.notes === "string" ? b.notes.slice(0, 300) : "",
+          finishedAt:
+            typeof b?.finishedAt === "string"
+              ? b.finishedAt.trim().slice(0, 30) || null
+              : null,
         }))
       : [];
 

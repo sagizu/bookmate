@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   linkWithPopup,
   onAuthStateChanged,
@@ -26,6 +26,7 @@ import { FamilySettingsModal } from "@/components/FamilySettingsModal";
 import { LibraryTab } from "@/components/LibraryTab";
 import { RecommendationsTab } from "@/components/RecommendationsTab";
 import { StatsTab } from "@/components/StatsTab";
+import { isBookAlreadyInLibrary } from "@/lib/book-urls";
 import { auth, googleProvider } from "@/lib/firebase";
 import {
   checkIsHouseholdMember,
@@ -70,6 +71,7 @@ export function BookMateApp() {
   const [editingBook, setEditingBook] = useState<Book | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const copyingPartnerRef = useRef<Set<string>>(new Set());
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -238,7 +240,30 @@ export function BookMateApp() {
     if (!user) return;
     setSettingsOpen(false);
     try {
-      await linkWithPopup(user, googleProvider);
+      const cred = await linkWithPopup(user, googleProvider);
+      const linkedUser = cred.user;
+      setUser(linkedUser);
+      const isNowGuest =
+        linkedUser.isAnonymous || !linkedUser.email || !linkedUser.emailVerified;
+      const householdMember = isNowGuest
+        ? false
+        : await checkIsHouseholdMember(
+            linkedUser.email,
+            linkedUser.emailVerified
+          );
+      setIsHousehold(householdMember);
+      await upsertUserProfile({
+        uid: linkedUser.uid,
+        displayName: isNowGuest
+          ? "אורח/ת"
+          : linkedUser.displayName ||
+            linkedUser.email?.split("@")[0] ||
+            "קורא/ת",
+        email: isNowGuest ? null : linkedUser.email,
+        photoURL: isNowGuest ? null : linkedUser.photoURL,
+        isGuest: isNowGuest,
+        isHousehold: householdMember,
+      });
       showToast("החשבון חובר ל-Google! כל הספרים שלך נשמרו.");
     } catch (err) {
       const code = (err as { code?: string })?.code || "";
@@ -321,31 +346,46 @@ export function BookMateApp() {
 
   const handleCopyPartnerBook = async (book: Book) => {
     if (!user) return;
-    const alreadyExists = myBooks.some(
-      (b) => b.title.trim() === book.title.trim()
+    if (copyingPartnerRef.current.has(book.id)) return;
+    const alreadyExists = isBookAlreadyInLibrary(
+      {
+        title: book.title,
+        englishTitle: book.englishTitle,
+        seriesName: book.seriesName,
+        seriesOrder: book.seriesOrder,
+      },
+      myBooks
     );
     if (alreadyExists) {
       showToast("הספר כבר קיים בספרייה שלך");
       return;
     }
-    await createBook(user.uid, {
-      title: book.title,
-      author: book.author,
-      genre: book.genre,
-      pages: book.pages,
-      englishTitle: book.englishTitle,
-      englishAuthor: book.englishAuthor,
-      seriesName: book.seriesName,
-      seriesOrder: book.seriesOrder,
-      coverUrl: book.coverUrl,
-      rating: null,
-      status: "want_to_read",
-      notes: "",
-      source: book.source,
-      libbyId: book.libbyId,
-      finishedAt: null,
-    });
-    showToast(`"${book.title}" נוסף ל"רוצה לקרוא" שלך`);
+    copyingPartnerRef.current.add(book.id);
+    try {
+      await createBook(user.uid, {
+        title: book.title,
+        author: book.author,
+        genre: book.genre,
+        pages: book.pages,
+        englishTitle: book.englishTitle,
+        englishAuthor: book.englishAuthor,
+        seriesName: book.seriesName,
+        seriesOrder: book.seriesOrder,
+        coverUrl: book.coverUrl,
+        rating: null,
+        status: "want_to_read",
+        notes: "",
+        source: book.source,
+        libbyId: book.libbyId,
+        finishedAt: null,
+      });
+      showToast(`"${book.title}" נוסף ל"רוצה לקרוא" שלך`);
+    } catch (err) {
+      console.error("Copy partner book failed:", err);
+      showToast("לא הצלחנו לשמור את הספר כרגע. אפשר לנסות שוב.");
+    } finally {
+      copyingPartnerRef.current.delete(book.id);
+    }
   };
 
   const handleSaveRecommendation = async (rec: RecommendationItem) => {

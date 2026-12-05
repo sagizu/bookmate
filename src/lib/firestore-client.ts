@@ -5,6 +5,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -60,7 +61,7 @@ export interface BookWriteInput {
   finishedAt: string | null;
 }
 
-const VALID_STATUSES: BookStatus[] = ["read", "reading", "want_to_read"];
+const VALID_STATUSES: BookStatus[] = ["read", "reading", "want_to_read", "dnf"];
 const VALID_SOURCES: BookSource[] = ["evrit", "libby", "print", "other"];
 
 /**
@@ -214,7 +215,8 @@ export function subscribeUserBooks(
 ): Unsubscribe {
   const q = query(
     collection(db, "users", uid, "books"),
-    orderBy("updatedAt", "desc")
+    orderBy("updatedAt", "desc"),
+    limit(500)
   );
   return onSnapshot(
     q,
@@ -319,7 +321,8 @@ export function subscribeDismissedRecommendations(
 ): Unsubscribe {
   const q = query(
     collection(db, "users", uid, "dismissedRecommendations"),
-    orderBy("createdAt", "desc")
+    orderBy("createdAt", "desc"),
+    limit(200)
   );
   return onSnapshot(q, (snap) => {
     const items: DismissedRecommendation[] = snap.docs.map((d) => {

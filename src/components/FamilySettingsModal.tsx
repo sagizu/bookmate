@@ -305,20 +305,37 @@ export function FamilySettingsModal({
                 ) : (
                   allowed.map((entry) => {
                     const isConfirming = confirmRemoveEmail === entry.email;
+                    const isConnected = householdProfiles.some(
+                      (p) =>
+                        p.email?.toLowerCase() === entry.email.toLowerCase()
+                    );
                     return (
                       <div
                         key={entry.id}
                         className="flex items-center justify-between text-xs bg-[#FAF7F2] px-3 py-2 rounded-xl gap-2"
                       >
-                        <div className="min-w-0">
+                        <div className="min-w-0 space-y-0.5">
                           <p className="font-medium text-[#231F1D] truncate">
                             {entry.email}
                           </p>
-                          {entry.label && (
-                            <p className="text-[10px] text-[#6C6259]">
-                              {entry.label}
-                            </p>
-                          )}
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {entry.label && (
+                              <span className="text-[10px] text-[#6C6259]">
+                                {entry.label}
+                              </span>
+                            )}
+                            <span
+                              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${
+                                isConnected
+                                  ? "bg-emerald-50 text-emerald-700"
+                                  : "bg-amber-50 text-amber-800"
+                              }`}
+                            >
+                              {isConnected
+                                ? "מחובר/ת ✓ (מופיע בספרייה)"
+                                : "ממתין/ה להתחברות עם Google ורענון"}
+                            </span>
+                          </div>
                         </div>
                         <button
                           type="button"

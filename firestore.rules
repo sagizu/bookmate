@@ -62,7 +62,7 @@ rules_version = '2';
 //   - author: string (required, 0..200 chars) - book author
 //   - coverUrl: string | null (optional/nullable, <= 1500 chars, http(s) URL or empty)
 //   - rating: int | null (optional/nullable, integer 1..10)
-//   - status: string (required, enum: 'read' | 'reading' | 'want_to_read')
+//   - status: string (required, enum: 'read' | 'reading' | 'want_to_read' | 'dnf')
 //   - notes: string (required, 0..2000 chars) - personal notes / review
 //   - genre: string | null (optional/nullable, <= 60 chars) - book genre
 //   - source: string | null (optional/nullable, enum: 'evrit' | 'libby' | 'print' | 'other')
@@ -267,7 +267,7 @@ service cloud.firestore {
               data.rating == null ||
               (data.rating is int && data.rating >= 1 && data.rating <= 10)) &&
              data.status is string &&
-             data.status in ['read', 'reading', 'want_to_read'] &&
+             data.status in ['read', 'reading', 'want_to_read', 'dnf'] &&
              isStringInRange(data.notes, 0, 2000) &&
              isValidOptionalNullableString(data, 'genre', 60) &&
              (!('source' in data) ||
@@ -341,10 +341,15 @@ service cloud.firestore {
 
       // Personal book library:
       // - Owner of library (`isSelf(uid)`) has full CRUD with strict schema validation.
-      // - Household members can read books ONLY for users whose profile has `isHousehold == true`.
+      // - Household members can read books ONLY for active (non-revoked) household members.
+      // - List queries require an explicit limit <= 500 to guard Spark free-tier read quotas.
       match /books/{bookId} {
-        allow read: if isSelf(uid) ||
-                       (isHouseholdMember() && isHouseholdUserDoc(uid));
+        allow get: if isSelf(uid) ||
+                      (isHouseholdMember() && isHouseholdUserDoc(uid));
+        allow list: if (isSelf(uid) ||
+                        (isHouseholdMember() && isHouseholdUserDoc(uid))) &&
+                       request.query.limit != null &&
+                       request.query.limit <= 500;
         allow create: if isSelf(uid) &&
                          isValidBook(request.resource.data);
         allow update: if isSelf(uid) &&
@@ -355,8 +360,12 @@ service cloud.firestore {
       }
 
       // Per-user dismissed AI recommendations (strictly private to self; immutable once created)
+      // - List queries require an explicit limit <= 200 to guard Spark free-tier read quotas.
       match /dismissedRecommendations/{recId} {
-        allow read: if isSelf(uid);
+        allow get: if isSelf(uid);
+        allow list: if isSelf(uid) &&
+                       request.query.limit != null &&
+                       request.query.limit <= 200;
         allow create: if isSelf(uid) &&
                          isValidDismissedRecommendation(request.resource.data);
         allow update: if false;

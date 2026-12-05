@@ -132,4 +132,20 @@ describe("normalizeBookPayload (matches firestore.rules constraints)", () => {
     expect(invalidNum.seriesName).toBe("החוק הראשון");
     expect(invalidNum.seriesOrder).toBeNull();
   });
+
+  it("supports the DNF ('dnf') book status cleanly", () => {
+    const dnf = normalizeBookPayload({
+      title: "ספר שנטשתי",
+      author: "סופר",
+      coverUrl: null,
+      rating: null,
+      status: "dnf",
+      notes: "לא התחברתי לקצב",
+      source: "evrit",
+      libbyId: null,
+      finishedAt: null,
+    });
+    expect(dnf.status).toBe("dnf");
+    expect(dnf.rating).toBeNull();
+  });
 });
