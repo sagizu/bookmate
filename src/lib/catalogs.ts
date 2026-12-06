@@ -818,20 +818,26 @@ export async function findHebrewBookCover(
   return null;
 }
 
+export interface OpenLibraryPrintInfo {
+  coverUrl: string | null;
+  printPages: number | null;
+}
+
 /**
- * Fallback: Open Library cover using verified official English title/author,
- * with `?default=false` so missing covers trigger `<BookCover>` fallback instead of 1x1 GIFs.
+ * Deterministic printed-edition lookup via Open Library (median print pages + cover fallback).
+ * Strictly validates title & author last name to avoid box-sets or wrong editions.
  */
-export async function findOpenLibraryBookCover(
+export async function findOpenLibraryPrintInfo(
   englishTitle?: string | null,
   englishAuthor?: string | null
-): Promise<string | null> {
-  if (!englishTitle?.trim()) return null;
+): Promise<OpenLibraryPrintInfo> {
+  const empty: OpenLibraryPrintInfo = { coverUrl: null, printPages: null };
+  if (!englishTitle?.trim()) return empty;
   try {
     const params = new URLSearchParams({
       title: englishTitle.trim(),
       limit: "5",
-      fields: "cover_i,title,author_name",
+      fields: "cover_i,title,author_name,number_of_pages_median",
     });
     if (englishAuthor?.trim()) {
       params.set("author", englishAuthor.trim());
@@ -844,9 +850,14 @@ export async function findOpenLibraryBookCover(
         next: { revalidate: 86400 },
       }
     );
-    if (!olRes.ok) return null;
+    if (!olRes.ok) return empty;
     const olData = (await olRes.json()) as {
-      docs?: Array<{ cover_i?: number; title?: string; author_name?: string[] }>;
+      docs?: Array<{
+        cover_i?: number;
+        title?: string;
+        author_name?: string[];
+        number_of_pages_median?: number;
+      }>;
     };
     const normEnTitle = normalizeHebrew(englishTitle);
     const enTitleWords = normEnTitle.split(" ").filter((w) => w.length > 1);
@@ -856,10 +867,9 @@ export async function findOpenLibraryBookCover(
         .filter(Boolean)
         .pop() || "";
 
-    const matched = olData.docs?.find((d) => {
-      if (typeof d.cover_i !== "number") return false;
+    const matchedDocs = (olData.docs || []).filter((d) => {
       const docTitle = normalizeHebrew(d.title || "");
-      if (!docTitle) return true;
+      if (!docTitle) return false;
       const docWords = docTitle.split(" ").filter((w) => w.length > 1);
       const wordDiff = Math.abs(docWords.length - enTitleWords.length);
       const titleMatches =
@@ -873,7 +883,11 @@ export async function findOpenLibraryBookCover(
             0.75);
       if (!titleMatches) return false;
 
-      if (normEnAuthorLast && Array.isArray(d.author_name) && d.author_name.length > 0) {
+      if (
+        normEnAuthorLast &&
+        Array.isArray(d.author_name) &&
+        d.author_name.length > 0
+      ) {
         const joinedAuthors = normalizeHebrew(d.author_name.join(" "));
         if (joinedAuthors && !joinedAuthors.includes(normEnAuthorLast)) {
           return false;
@@ -882,13 +896,38 @@ export async function findOpenLibraryBookCover(
       return true;
     });
 
-    if (matched?.cover_i) {
-      return `https://covers.openlibrary.org/b/id/${matched.cover_i}-M.jpg?default=false`;
-    }
+    const coverDoc = matchedDocs.find((d) => typeof d.cover_i === "number");
+    const pagesDoc = matchedDocs.find(
+      (d) =>
+        typeof d.number_of_pages_median === "number" &&
+        Number.isFinite(d.number_of_pages_median) &&
+        d.number_of_pages_median >= 20 &&
+        d.number_of_pages_median <= 3000
+    );
+
+    return {
+      coverUrl: coverDoc?.cover_i
+        ? `https://covers.openlibrary.org/b/id/${coverDoc.cover_i}-M.jpg?default=false`
+        : null,
+      printPages: pagesDoc?.number_of_pages_median
+        ? Math.round(pagesDoc.number_of_pages_median)
+        : null,
+    };
   } catch {
-    // Graceful fallback
+    return empty;
   }
-  return null;
+}
+
+/**
+ * Fallback: Open Library cover using verified official English title/author,
+ * with `?default=false` so missing covers trigger `<BookCover>` fallback instead of 1x1 GIFs.
+ */
+export async function findOpenLibraryBookCover(
+  englishTitle?: string | null,
+  englishAuthor?: string | null
+): Promise<string | null> {
+  const info = await findOpenLibraryPrintInfo(englishTitle, englishAuthor);
+  return info.coverUrl;
 }
 
 const APPLE_NOISE_RE =

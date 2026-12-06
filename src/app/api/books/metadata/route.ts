@@ -3,8 +3,9 @@ import { unstable_cache } from "next/cache";
 import { GoogleGenAI, Type } from "@google/genai";
 import { verifyFirebaseIdToken } from "@/lib/auth-server";
 import {
-  findEnglishBookCover,
+  findAppleBooksCover,
   findHebrewBookCover,
+  findOpenLibraryPrintInfo,
   mapGenreTextToCanonical,
   normalizeHebrew,
 } from "@/lib/catalogs";
@@ -70,7 +71,7 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
 
 כללי פלט:
 - genre: בחר בדיוק אחד מתוך: ${BOOK_GENRES.join(" | ")}
-- pages: מספר עמודים משוער במהדורה העברית (שלם 50..2000; 0 אם לא ידוע)
+- pages: מספר העמודים הרשמי של המהדורה המודפסת הרגילה בעברית (כריכה רכה/קשה — לא מהדורה דיגיטלית ב"עברית" או "ליבי"). אם אינך יודע בוודאות את מספר העמודים של הספר המודפס, החזר 0 — אל תנחש!
 - originalLanguage: "he" / "en" / "other"
 - hasOfficialEnglishEdition: true רק אם הספר יצא רשמית באנגלית (מקור אנגלי או תרגום אנגלי רשמי). לעולם אל תמציא תרגום מילולי!
 - englishTitle: השם הרשמי באנגלית (ללא מספר סדרה מיותר כמו " 1"), או "" אם hasOfficialEnglishEdition=false
@@ -144,8 +145,9 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
       ? Math.round(parsed.pages)
       : null;
 
+  const isHebrewOriginal = parsed.originalLanguage === "he";
   const isHebrewWithoutEnglish =
-    parsed.originalLanguage === "he" && !parsed.hasOfficialEnglishEdition;
+    isHebrewOriginal && !parsed.hasOfficialEnglishEdition;
 
   const seriesName = parsed.seriesName?.trim().slice(0, 150) || null;
   const seriesOrder =
@@ -171,14 +173,31 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
       ? parsed.englishAuthor.trim().slice(0, 200)
       : null;
 
+  // Deterministic PRINTED book page count from Open Library for translated/international editions
+  // (never overrides Hebrew-original books whose English translation may have different pagination),
+  // combined in parallel with Apple Books cover lookup when Hebrew cover wasn't found.
+  const needEnglishCover = !skipCover && !parallelHebrewCover && Boolean(englishTitle);
+  const needOpenLibraryPrintPages = !isHebrewOriginal && Boolean(englishTitle);
+
+  const [appleCover, olInfo] = await Promise.all([
+    needEnglishCover
+      ? findAppleBooksCover(englishTitle, englishAuthor)
+      : Promise.resolve(null),
+    needOpenLibraryPrintPages || needEnglishCover
+      ? findOpenLibraryPrintInfo(englishTitle, englishAuthor)
+      : Promise.resolve({ coverUrl: null, printPages: null }),
+  ]);
+
   const coverUrl = skipCover
     ? cachedCoverUrl
-    : parallelHebrewCover ||
-      (await findEnglishBookCover(englishTitle, englishAuthor));
+    : parallelHebrewCover || appleCover || olInfo.coverUrl;
+
+  const finalPages =
+    !isHebrewOriginal && olInfo.printPages !== null ? olInfo.printPages : pages;
 
   return {
     genre: mapGenreTextToCanonical(parsed.genre),
-    pages,
+    pages: finalPages,
     englishTitle,
     englishAuthor,
     seriesName,
@@ -219,7 +238,7 @@ async function getCrossIsolateMetadata(
         }
         return result;
       },
-      ["book-metadata-v2", cacheKey, skipCover ? "nocover" : "full"],
+      ["book-metadata-v3", cacheKey, skipCover ? "nocover" : "full"],
       { revalidate: CACHE_TTL_SEC }
     );
     return await cachedFn();

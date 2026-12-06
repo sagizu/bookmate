@@ -3,7 +3,8 @@ import { unstable_cache } from "next/cache";
 import { GoogleGenAI, Type } from "@google/genai";
 import { verifyFirebaseIdToken } from "@/lib/auth-server";
 import {
-  findEnglishBookCover,
+  findAppleBooksCover,
+  findOpenLibraryPrintInfo,
   mapGenreTextToCanonical,
   normalizeHebrew,
   pickBestCoverCandidate,
@@ -66,7 +67,7 @@ async function computeSeriesLookup(
 - books: מערך מסודר של עד 15 ספרים מרכזיים בסדרה:
   - order: מספר הכרך (1, 2, 3...)
   - title: שם הספר הרשמי בעברית
-  - pages: מספר עמודים משוער במהדורה העברית (שלם)
+  - pages: מספר העמודים הרשמי של המהדורה המודפסת הרגילה בעברית (לא ספר דיגיטלי; 0 אם לא ידוע בוודאות — אל תנחש!)
   - englishTitle: השם הרשמי באנגלית (או "" אם hasOfficialEnglishEdition=false)
   - englishAuthor: שם הסופר/ת באנגלית (או "" אם לא רלוונטי)`;
 
@@ -144,8 +145,9 @@ async function computeSeriesLookup(
   const seriesName = parsed.seriesName?.trim().slice(0, 150) || q;
   const author = parsed.author?.trim().slice(0, 200) || "";
   const genre = mapGenreTextToCanonical(parsed.genre);
+  const isHebrewOriginal = parsed.originalLanguage === "he";
   const isHebrewWithoutEnglish =
-    parsed.originalLanguage === "he" && !parsed.hasOfficialEnglishEdition;
+    isHebrewOriginal && !parsed.hasOfficialEnglishEdition;
 
   const rawBooks = (parsed.books || [])
     .filter((b) => Boolean(b?.title?.trim()))
@@ -222,18 +224,32 @@ async function computeSeriesLookup(
         }
       }
 
-      if (!coverUrl && englishTitle) {
+      let finalPages = pages;
+      if (englishTitle && (!coverUrl || !isHebrewOriginal)) {
         try {
-          coverUrl = await findEnglishBookCover(englishTitle, englishAuthor);
+          const [appleCover, olInfo] = await Promise.all([
+            !coverUrl
+              ? findAppleBooksCover(englishTitle, englishAuthor)
+              : Promise.resolve(null),
+            !isHebrewOriginal || !coverUrl
+              ? findOpenLibraryPrintInfo(englishTitle, englishAuthor)
+              : Promise.resolve({ coverUrl: null, printPages: null }),
+          ]);
+          if (!coverUrl) {
+            coverUrl = appleCover || olInfo.coverUrl;
+          }
+          if (!isHebrewOriginal && olInfo.printPages !== null) {
+            finalPages = olInfo.printPages;
+          }
         } catch {
-          // Best-effort cover fallback
+          // Best-effort print info & cover fallback
         }
       }
 
       return {
         order,
         title: cleanTitle,
-        pages,
+        pages: finalPages,
         englishTitle,
         englishAuthor,
         coverUrl,
@@ -265,7 +281,7 @@ async function getCrossIsolateSeries(
         if (!res) throw new Error("SERIES_NOT_FOUND");
         return res;
       },
-      ["book-series-v2", cacheKey],
+      ["book-series-v3", cacheKey],
       { revalidate: CACHE_TTL_SEC }
     );
     return await cachedFn();
