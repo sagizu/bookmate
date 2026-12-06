@@ -851,7 +851,7 @@ export function BookFormModal({
                               <div className="flex items-center gap-1.5 flex-wrap mt-1">
                                 {item.source === "libby" ? (
                                   <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#285D4D] bg-[#285D4D]/10 px-2 py-0.5 rounded-full">
-                                    קיים בליבי בית אריאלה
+                                    קיים בליבי
                                     {item.libbyAvailable ? " · זמין!" : ""}
                                   </span>
                                 ) : (
@@ -1272,7 +1272,7 @@ export function BookFormModal({
                       </div>
                       <div>
                         <label className="text-[11px] text-[#6C6259] block mb-0.5">
-                          סופר/ת
+                          מחבר
                         </label>
                         <input
                           type="text"

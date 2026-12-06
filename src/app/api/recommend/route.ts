@@ -17,7 +17,7 @@ export async function POST(request: NextRequest) {
     if (!user || (!user.isGuest && !user.emailVerified)) {
       return NextResponse.json(
         { error: "יש להתחבר מחדש (או להמשיך כאורח) כדי לקבל המלצות AI." },
-        { status: 401 }
+        { status: 401, headers: { "Cache-Control": "no-store" } }
       );
     }
 
@@ -84,6 +84,13 @@ export async function POST(request: NextRequest) {
               ? b.englishTitle.slice(0, 250)
               : null,
           genre: typeof b?.genre === "string" ? b.genre.slice(0, 60) : null,
+          pages:
+            typeof b?.pages === "number" &&
+            Number.isFinite(b.pages) &&
+            b.pages >= 10 &&
+            b.pages <= 10000
+              ? Math.round(b.pages)
+              : null,
           seriesName:
             typeof b?.seriesName === "string"
               ? b.seriesName.slice(0, 150)
@@ -143,13 +150,16 @@ export async function POST(request: NextRequest) {
           : null,
     });
 
-    return NextResponse.json({ recommendations, modelUsed });
+    return NextResponse.json(
+      { recommendations, modelUsed },
+      { headers: { "Cache-Control": "no-store" } }
+    );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (message === "MISSING_GEMINI_API_KEY") {
       return NextResponse.json(
         { error: "מפתח ה-Gemini API עדיין לא הוגדר בשרת (GEMINI_API_KEY)." },
-        { status: 503 }
+        { status: 503, headers: { "Cache-Control": "no-store" } }
       );
     }
     console.error("Recommendation API error:", err);
@@ -158,7 +168,7 @@ export async function POST(request: NextRequest) {
         error: "לא הצלחנו ליצור המלצות כרגע. אפשר לנסות שוב בעוד רגע.",
         details: process.env.NODE_ENV === "development" ? message : undefined,
       },
-      { status: 500 }
+      { status: 500, headers: { "Cache-Control": "no-store" } }
     );
   }
 }

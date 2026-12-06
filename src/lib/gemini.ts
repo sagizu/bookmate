@@ -26,6 +26,7 @@ export interface LibraryBookInput {
   author: string;
   englishTitle?: string | null;
   genre?: string | null;
+  pages?: number | null;
   seriesName?: string | null;
   seriesOrder?: number | null;
   rating: number | null;
@@ -68,10 +69,9 @@ export function getModelCandidates(customOrder?: string[]): string[] {
     ? [configured, ...customOrder]
     : [
         configured,
-        "gemini-3.5-flash",
         "gemini-3-flash-preview",
+        "gemini-3.5-flash",
         "gemini-3.5-flash-lite",
-        "gemini-3.8-flash",
       ];
   return [...new Set(base.filter((m): m is string => Boolean(m)))];
 }
@@ -514,13 +514,14 @@ ${wantToRead
   .slice(0, 60)
   .map(
     (b, i) =>
-      `${i + 1}. "${b.title}" מאת ${b.author || "לא צוין"}${b.genre ? ` (${b.genre})` : ""}${b.seriesName ? ` [סדרה: ${b.seriesName}${b.seriesOrder ? ` #${b.seriesOrder}` : ""}]` : ""}${b.notes?.trim() ? ` — הערה: "${b.notes.trim().slice(0, 140)}"` : ""}`
+      `${i + 1}. "${b.title}" מאת ${b.author || "לא צוין"}${b.genre ? ` (${b.genre})` : ""}${b.pages ? ` [${b.pages} עמ׳]` : ""}${b.seriesName ? ` [סדרה: ${b.seriesName}${b.seriesOrder ? ` #${b.seriesOrder}` : ""}]` : ""}${b.notes?.trim() ? ` — הערה: "${b.notes.trim().slice(0, 140)}"` : ""}`
   )
   .join("\n")}
 
 ### מצב הרוח המבוקש עכשיו:
 - סגנון נבחר: ${input.moodLabel} (${input.moodPromptHint})
 ${input.customNote?.trim() ? `- בקשה נוספת: "${input.customNote.trim()}"` : ""}
+${sessionExcluded.length > 0 && wantToRead.length > 4 ? `- העדף ספרים אחרים מאלה שכבר הוצגו הרגע: ${sessionExcluded.join(", ")}` : ""}
 
 בחר את ${Math.min(4, wantToRead.length)} הספרים הכי מתאימים מתוך רשימת "רוצה לקרוא" שלמעלה, מדורגים מ-#1 ומטה.`
     : `${
@@ -670,8 +671,17 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
     wantToRead.map((b) => normalizeHebrew(b.title)).filter(Boolean)
   );
 
+  // Reject non-Hebrew script hallucinations (Arabic/Cyrillic characters inside Hebrew titles/authors)
+  const FOREIGN_SCRIPT_HALLUCINATION_RE = /[\u0600-\u06FF\u0400-\u04FF]/;
+
   const filteredCandidates = candidates.filter((c) => {
     if (!c?.title?.trim()) return false;
+    if (
+      FOREIGN_SCRIPT_HALLUCINATION_RE.test(c.title) ||
+      FOREIGN_SCRIPT_HALLUCINATION_RE.test(c.author || "")
+    ) {
+      return false;
+    }
     const normTitle = normalizeHebrew(c.title);
     if (seenTitles.has(normTitle)) return false;
 
@@ -690,8 +700,7 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
 
     if (
       isIsraeliOriginalMood &&
-      c.originalLanguage &&
-      c.originalLanguage.toLowerCase() !== "he"
+      c.originalLanguage?.toLowerCase() !== "he"
     ) {
       return false;
     }

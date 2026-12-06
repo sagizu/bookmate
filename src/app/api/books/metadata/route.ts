@@ -16,7 +16,7 @@ import { generateWithFallback } from "@/lib/gemini";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { BOOK_GENRES } from "@/types/book";
 
-export const maxDuration = 25;
+export const maxDuration = 35;
 
 export interface BookMetadataResult {
   genre: string | null;
@@ -63,7 +63,7 @@ async function computeBookMetadata(
 
   const prompt = `החזר מידע מדויק על הספר הספציפי "${title}"${author ? ` מאת ${author}` : ""}.
 ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNum.orderHint} בסדרה "${parsedNum.baseTitle}")` : ""}
-הקפד לא לבלבל עם ספרים אחרים של אותו סופר/ת!
+הקפד לא לבלבל עם ספרים אחרים של אותו סופר/ת, ולעולם אל תחליף סופר ישראלי בסופר אחר בעל שם פרטי זהה (למשל אסף ענברי הוא Assaf Inbari ולא Assaf Gavron)!
 
 דוגמאות ייחוס:
 - "עוזרת הבית 1" / פרידה מקפדן -> originalLanguage: "en", hasOfficialEnglishEdition: true, englishTitle: "The Housemaid", englishAuthor: "Freida McFadden", seriesName: "עוזרת הבית", seriesOrder: 1, genre: "מתח ומסתורין"
@@ -115,9 +115,9 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
               },
             },
           }),
-        ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3-flash-preview"],
+        ["gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite"],
         10_000,
-        19_000
+        16_000
       ),
       skipCover
         ? Promise.resolve(null)
@@ -239,7 +239,7 @@ async function getCrossIsolateMetadata(
         }
         return result;
       },
-      ["book-metadata-v6", cacheKey, skipCover ? "nocover" : "full"],
+      ["book-metadata-v7", cacheKey, skipCover ? "nocover" : "full"],
       { revalidate: CACHE_TTL_SEC }
     );
     return await cachedFn();

@@ -50,10 +50,18 @@ interface OverdriveItem {
 
 export function decodeHtmlEntities(input: string): string {
   return input
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) =>
-      String.fromCodePoint(parseInt(hex, 16))
-    )
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (orig, hex) => {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff
+        ? String.fromCodePoint(cp)
+        : orig;
+    })
+    .replace(/&#(\d+);/g, (orig, dec) => {
+      const cp = parseInt(dec, 10);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff
+        ? String.fromCodePoint(cp)
+        : orig;
+    })
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
     .replace(/&lt;/g, "<")
@@ -146,6 +154,8 @@ export function parseBooknetHtml(html: string, limit = 8): SearchBookResult[] {
   while ((m = prodRe.exec(html)) !== null && results.length < limit) {
     const productId = m[2];
     if (!productId || seenIds.has(productId)) continue;
+    // Skip Russian-language imported ISBNs (978-5-...) sold on Booknet
+    if (/^9785\d+/.test(productId)) continue;
 
     const rawTitle = decodeHtmlEntities(m[3]).replace(/\s+/g, " ").trim();
     if (!rawTitle || !/[\u0590-\u05FF]/.test(rawTitle)) continue;
@@ -194,9 +204,37 @@ export async function searchBooknetHebrew(
         "User-Agent": USER_AGENT,
         "Accept-Language": "he-IL,he;q=0.9",
       },
+      redirect: "manual",
       signal: AbortSignal.timeout(4500),
       next: { revalidate: 600 },
     });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get("location") || "";
+      let followUrl: URL;
+      try {
+        followUrl = new URL(loc, "https://www.booknet.co.il");
+      } catch {
+        return [];
+      }
+      if (
+        followUrl.protocol !== "https:" ||
+        (followUrl.hostname !== "www.booknet.co.il" &&
+          followUrl.hostname !== "booknet.co.il")
+      ) {
+        return [];
+      }
+      const followRes = await fetch(followUrl.toString(), {
+        headers: {
+          "User-Agent": USER_AGENT,
+          "Accept-Language": "he-IL,he;q=0.9",
+        },
+        redirect: "manual",
+        signal: AbortSignal.timeout(3000),
+        next: { revalidate: 600 },
+      });
+      if (!followRes.ok) return [];
+      return parseBooknetHtml(await followRes.text(), limit);
+    }
     if (!res.ok) return [];
     const html = await res.text();
     return parseBooknetHtml(html, limit);
@@ -517,6 +555,7 @@ export async function searchSimaniaHebrew(
         "User-Agent": USER_AGENT,
         "Accept-Language": "he-IL,he;q=0.9",
       },
+      redirect: "manual",
       signal: AbortSignal.timeout(3200),
       next: { revalidate: 600 },
     });
@@ -600,7 +639,11 @@ export function mergeAndRankSearchResults(
   const byTitle = new Map<string, { item: SearchBookResult; score: number }>();
 
   for (const item of candidates) {
-    const key = normalizeHebrew(item.title);
+    // Normalize ktiv male/haser (e.g. "מישהו לרוץ איתו" vs "מישהו לרוץ אתו") for clean dedup
+    const key = normalizeHebrew(item.title)
+      .replace(/יי+/g, "י")
+      .replace(/וו+/g, "ו")
+      .replace(/([א-ת])י([א-ת])/g, "$1$2");
     if (!key) continue;
 
     const relevance = scoreSearchRelevance(query, item.title, item.author);
@@ -922,9 +965,13 @@ export async function findGoogleBooksHebrewPages(
     const query = cleanAuthor ? `${cleanTitle} ${cleanAuthor}` : cleanTitle;
     const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(
       query
-    )}&langRestrict=iw&maxResults=6&printType=books&key=${encodeURIComponent(apiKey)}`;
+    )}&langRestrict=iw&maxResults=10&printType=books`;
     const res = await fetch(url, {
-      headers: { "User-Agent": "BookMateApp/1.0", Accept: "application/json" },
+      headers: {
+        "User-Agent": "BookMateApp/1.0",
+        Accept: "application/json",
+        "X-Goog-Api-Key": apiKey,
+      },
       signal: AbortSignal.timeout(4000),
       next: { revalidate: 86400 },
     });
@@ -1005,9 +1052,13 @@ export async function findGoogleBooksEnglishPages(
     const query = cleanAuthor ? `${cleanTitle} ${cleanAuthor}` : cleanTitle;
     const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(
       query
-    )}&langRestrict=en&maxResults=6&printType=books&key=${encodeURIComponent(apiKey)}`;
+    )}&langRestrict=en&maxResults=10&printType=books`;
     const res = await fetch(url, {
-      headers: { "User-Agent": "BookMateApp/1.0", Accept: "application/json" },
+      headers: {
+        "User-Agent": "BookMateApp/1.0",
+        Accept: "application/json",
+        "X-Goog-Api-Key": apiKey,
+      },
       signal: AbortSignal.timeout(4000),
       next: { revalidate: 86400 },
     });
@@ -1023,6 +1074,8 @@ export async function findGoogleBooksEnglishPages(
       }>;
     };
 
+    const FOREIGN_EDITION_RE =
+      /\((?:tamil|hindi|spanish|french|german|russian|arabic|italian|portuguese|marathi|telugu|gujarati|bengali)\)/i;
     const targetNorm = normalizeEnglishForMatch(cleanTitle);
     const targetWords = targetNorm.split(" ").filter((w) => w.length > 1);
     const authorLast =
@@ -1031,7 +1084,7 @@ export async function findGoogleBooksEnglishPages(
     for (const item of data.items || []) {
       const v = item.volumeInfo;
       if (!v?.title) continue;
-      if (APPLE_NOISE_RE.test(v.title)) continue;
+      if (APPLE_NOISE_RE.test(v.title) || FOREIGN_EDITION_RE.test(v.title)) continue;
       const pages =
         typeof v.pageCount === "number" &&
         Number.isFinite(v.pageCount) &&

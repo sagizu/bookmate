@@ -17,6 +17,7 @@ import {
   Sparkles,
   Star,
   Tag,
+  Upload,
   X,
 } from "lucide-react";
 import { BookCover } from "@/components/BookCover";
@@ -36,6 +37,7 @@ interface LibraryTabProps {
   libbyLibraryKey?: string;
   onRetryLoad?: () => void;
   onOpenAdd: () => void;
+  onOpenImport?: () => void;
   onEditBook: (book: Book) => void;
   onQuickStatusChange?: (book: Book, nextStatus: BookStatus) => Promise<void>;
   onFillSeriesCovers?: (books: Book[]) => Promise<void>;
@@ -77,6 +79,7 @@ export function LibraryTab({
   libbyLibraryKey = "telaviv",
   onRetryLoad,
   onOpenAdd,
+  onOpenImport,
   onEditBook,
   onQuickStatusChange,
   onFillSeriesCovers,
@@ -661,6 +664,16 @@ export function LibraryTab({
                 <Sparkles className="w-4 h-4 text-[#D98A2B]" />
                 קבלת המלצות AI
               </button>
+              {onOpenImport && (
+                <button
+                  type="button"
+                  onClick={onOpenImport}
+                  className="px-4 py-2.5 rounded-xl bg-white text-[#524942] border border-[#DED3C3] text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <Upload className="w-4 h-4 text-[#B85038]" />
+                  ייבוא מ-Goodreads או רשימה
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -820,29 +833,72 @@ export function LibraryTab({
                               <span>{STATUS_LABELS[vol.status]}</span>
                               {vol.pages && <span>· {vol.pages} עמ׳</span>}
                             </div>
-                            {vol.status === "want_to_read" && (
+                            {(vol.status === "want_to_read" ||
+                              vol.status === "reading") && (
                               <div
-                                className="flex items-center gap-1.5 mt-1.5"
+                                className="flex items-center gap-1.5 mt-1.5 flex-wrap"
                                 onClick={(e) => e.stopPropagation()}
                               >
-                                <a
-                                  href={volEvritUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="min-h-[32px] text-[11px] font-semibold text-[#2F4B8C] bg-[#2F4B8C]/10 px-2.5 py-1 rounded-lg inline-flex items-center gap-1"
-                                >
-                                  עברית
-                                  <ExternalLink className="w-3 h-3" />
-                                </a>
-                                <a
-                                  href={volLibbyUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="min-h-[32px] text-[11px] font-semibold text-[#285D4D] bg-[#285D4D]/10 px-2.5 py-1 rounded-lg inline-flex items-center gap-1"
-                                >
-                                  ליבי
-                                  <ExternalLink className="w-3 h-3" />
-                                </a>
+                                {onQuickStatusChange && (
+                                  <button
+                                    type="button"
+                                    disabled={updatingBookId === vol.id}
+                                    onClick={async () => {
+                                      setUpdatingBookId(vol.id);
+                                      try {
+                                        await onQuickStatusChange(
+                                          vol,
+                                          vol.status === "want_to_read"
+                                            ? "reading"
+                                            : "read"
+                                        );
+                                      } finally {
+                                        setUpdatingBookId(null);
+                                      }
+                                    }}
+                                    className={`min-h-[32px] text-[11px] font-semibold px-2.5 py-1 rounded-lg inline-flex items-center gap-1 transition-colors disabled:opacity-60 ${
+                                      vol.status === "want_to_read"
+                                        ? "bg-[#B85038]/12 hover:bg-[#B85038]/20 text-[#973D28]"
+                                        : "bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200"
+                                    }`}
+                                  >
+                                    {updatingBookId === vol.id ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : vol.status === "want_to_read" ? (
+                                      <>
+                                        <BookOpen className="w-3 h-3" />
+                                        התחלתי
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Check className="w-3 h-3" />
+                                        סיימתי
+                                      </>
+                                    )}
+                                  </button>
+                                )}
+                                {vol.status === "want_to_read" && (
+                                  <>
+                                    <a
+                                      href={volEvritUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="min-h-[32px] text-[11px] font-semibold text-[#2F4B8C] bg-[#2F4B8C]/10 px-2.5 py-1 rounded-lg inline-flex items-center gap-1"
+                                    >
+                                      עברית
+                                      <ExternalLink className="w-3 h-3" />
+                                    </a>
+                                    <a
+                                      href={volLibbyUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="min-h-[32px] text-[11px] font-semibold text-[#285D4D] bg-[#285D4D]/10 px-2.5 py-1 rounded-lg inline-flex items-center gap-1"
+                                    >
+                                      ליבי
+                                      <ExternalLink className="w-3 h-3" />
+                                    </a>
+                                  </>
+                                )}
                               </div>
                             )}
                           </div>

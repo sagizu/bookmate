@@ -161,34 +161,36 @@ export function AccountSettingsModal({
                     במכשיר זה. מומלץ לחבר לחשבון Google לפני היציאה.
                   </span>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="space-y-2">
                   <button
                     type="button"
                     onClick={() => {
                       setConfirmGuestSignOut(false);
                       void onUpgradeToGoogle();
                     }}
-                    className="flex-1 h-9 rounded-lg bg-[#231F1D] text-white text-xs font-semibold"
+                    className="w-full h-10 rounded-xl bg-[#231F1D] text-white text-xs font-semibold"
                   >
-                    חיבור ל-Google
+                    חיבור ל-Google (שומר את הספרים)
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setConfirmGuestSignOut(false);
-                      void onSignOut();
-                    }}
-                    className="px-3 h-9 rounded-lg bg-red-600 text-white text-xs font-semibold"
-                  >
-                    יציאה בכל זאת
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmGuestSignOut(false)}
-                    className="px-2.5 h-9 rounded-lg bg-white border border-[#DED3C3] text-[#524942] text-xs font-medium"
-                  >
-                    ביטול
-                  </button>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmGuestSignOut(false);
+                        void onSignOut();
+                      }}
+                      className="h-9 rounded-xl bg-red-600 text-white text-xs font-semibold"
+                    >
+                      יציאה בכל זאת
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmGuestSignOut(false)}
+                      className="h-9 rounded-xl bg-white border border-[#DED3C3] text-[#524942] text-xs font-medium"
+                    >
+                      ביטול
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -262,7 +264,7 @@ export function AccountSettingsModal({
             <div className="flex items-center gap-2 pt-0.5">
               <input
                 type="text"
-                dir="ltr"
+                dir={customLibbyDraft ? "ltr" : "rtl"}
                 value={customLibbyDraft}
                 onChange={(e) => setCustomLibbyDraft(e.target.value)}
                 placeholder="מזהה OverDrive אחר (למשל nypl)"

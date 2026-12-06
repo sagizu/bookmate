@@ -22,7 +22,7 @@ import {
   type SeriesSearchResponse,
 } from "@/types/book";
 
-export const maxDuration = 30;
+export const maxDuration = 45;
 
 const seriesCache = new Map<
   string,
@@ -55,6 +55,7 @@ async function computeSeriesLookup(
 ): Promise<SeriesSearchResponse | null> {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) throw new Error("MISSING_GEMINI_API_KEY");
+  const requestDeadline = Date.now() + 36_000;
 
   const ai = new GoogleGenAI({ apiKey });
   const prompt = `המשתמש/ת חיפש/ה סדרת ספרים בעברית: "${q}".
@@ -120,9 +121,9 @@ async function computeSeriesLookup(
           },
         },
       }),
-    ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite"],
-    13_000,
-    22_000
+    ["gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite"],
+    12_000,
+    18_000
   );
 
   const rawText = (genRes.text || "{}").trim();
@@ -245,22 +246,43 @@ async function computeSeriesLookup(
       }
 
       // Zero AI guessing for pages: Google Books Hebrew -> Google Books English -> Open Library
-      let finalPages = await findGoogleBooksHebrewPages(cleanTitle, author);
-      if (englishTitle && (!coverUrl || (finalPages === null && !isHebrewOriginal))) {
+      // Respect shared requestDeadline so 15-book series never hit Vercel 504!
+      const hasBudget = () => requestDeadline - Date.now() > 4_500;
+      let finalPages: number | null = null;
+
+      if (hasBudget()) {
         try {
-          const [appleCover, googleEnPages, olInfo] = await Promise.all([
-            !coverUrl
+          const [gbHePages, appleCover] = await Promise.all([
+            findGoogleBooksHebrewPages(cleanTitle, author),
+            !coverUrl && englishTitle
               ? findAppleBooksCover(englishTitle, englishAuthor)
               : Promise.resolve(null),
+          ]);
+          finalPages = gbHePages;
+          if (!coverUrl && appleCover) {
+            coverUrl = appleCover;
+          }
+        } catch {
+          // Best-effort parallel lookup
+        }
+      }
+
+      if (
+        hasBudget() &&
+        englishTitle &&
+        (!coverUrl || (finalPages === null && !isHebrewOriginal))
+      ) {
+        try {
+          const [googleEnPages, olInfo] = await Promise.all([
             finalPages === null && !isHebrewOriginal
               ? findGoogleBooksEnglishPages(englishTitle, englishAuthor)
               : Promise.resolve(null),
-            (finalPages === null && !isHebrewOriginal) || !coverUrl
+            !coverUrl
               ? findOpenLibraryPrintInfo(englishTitle, englishAuthor)
               : Promise.resolve({ coverUrl: null, printPages: null }),
           ]);
-          if (!coverUrl) {
-            coverUrl = appleCover || olInfo.coverUrl;
+          if (!coverUrl && olInfo.coverUrl) {
+            coverUrl = olInfo.coverUrl;
           }
           if (finalPages === null && !isHebrewOriginal) {
             finalPages = googleEnPages ?? olInfo.printPages;
@@ -307,7 +329,7 @@ async function getCrossIsolateSeries(
         if (!res) throw new Error("SERIES_NOT_FOUND");
         return res;
       },
-      ["book-series-v6", cacheKey],
+      ["book-series-v7", cacheKey],
       { revalidate: CACHE_TTL_SEC }
     );
     return await cachedFn();

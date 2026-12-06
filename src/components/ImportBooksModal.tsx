@@ -126,6 +126,8 @@ export function ImportBooksModal({
       setCsvParsed(books);
     } catch {
       setError("לא הצלחנו לקרוא את הקובץ. אפשר לנסות שוב.");
+    } finally {
+      e.target.value = "";
     }
   };
 
@@ -228,7 +230,7 @@ export function ImportBooksModal({
                   type="file"
                   accept=".csv,text/csv"
                   onChange={handleFileChange}
-                  className="hidden"
+                  className="sr-only"
                 />
                 <div className="rounded-2xl border-2 border-dashed border-[#D6C6B2] hover:border-[#B85038] bg-white p-6 text-center space-y-2 transition-colors">
                   <Upload className="w-7 h-7 text-[#B85038] mx-auto" />
@@ -245,15 +247,15 @@ export function ImportBooksModal({
             </div>
           ) : (
             <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                 <label className="text-xs font-semibold text-[#231F1D]">
-                  ספר אחד בכל שורה (למשל: שם הספר - סופר)
+                  ספר אחד בכל שורה (למשל: שם הספר - מחבר)
                 </label>
                 <select
                   value={textStatus}
                   onChange={(e) => setTextStatus(e.target.value as BookStatus)}
                   aria-label="סטטוס ברירת מחדל"
-                  className="h-8 px-2.5 rounded-lg bg-white border border-[#DED3C3] text-xs font-medium text-[#231F1D]"
+                  className="h-10 px-3 rounded-xl bg-white border border-[#DED3C3] text-[16px] sm:text-xs font-medium text-[#231F1D] shrink-0"
                 >
                   <option value="want_to_read">רוצה לקרוא</option>
                   <option value="read">קראתי</option>

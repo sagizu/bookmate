@@ -111,7 +111,14 @@ export function BookMateApp() {
   const [importOpen, setImportOpen] = useState(false);
   const [cloudAnnualGoal, setCloudAnnualGoal] = useState<number | null>(null);
   const [libbyLibraryKey, setLibbyLibraryKey] = useState<string>("telaviv");
-  const [guestNudgeDismissed, setGuestNudgeDismissed] = useState(false);
+  const [guestNudgeDismissed, setGuestNudgeDismissed] = useState(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return window.sessionStorage.getItem("bookmate_guest_nudge_dismissed") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [authVersion, setAuthVersion] = useState(0);
   const [pendingGoogleSwitch, setPendingGoogleSwitch] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -137,10 +144,10 @@ export function BookMateApp() {
           await upsertUserProfile({
             uid: nextUser.uid,
             displayName: guest
-              ? "אורח/ת"
+              ? "מצב אורח"
               : nextUser.displayName ||
                 nextUser.email?.split("@")[0] ||
-                "קורא/ת",
+                "קורא ב-BookMate",
             email: guest ? null : nextUser.email,
             photoURL: guest ? null : nextUser.photoURL,
             isGuest: guest,
@@ -250,10 +257,10 @@ export function BookMateApp() {
       await upsertUserProfile({
         uid: linkedUser.uid,
         displayName: isNowGuest
-          ? "אורח/ת"
+          ? "מצב אורח"
           : linkedUser.displayName ||
             linkedUser.email?.split("@")[0] ||
-            "קורא/ת",
+            "קורא ב-BookMate",
         email: isNowGuest ? null : linkedUser.email,
         photoURL: isNowGuest ? null : linkedUser.photoURL,
         isGuest: isNowGuest,
@@ -639,28 +646,58 @@ export function BookMateApp() {
       <main className="flex-1 px-4 pt-4 pb-28 space-y-3">
         {/* Gentle dismissible Guest Cloud-Backup Nudge at 3+ books */}
         {isGuest && myBooks.length >= 3 && !guestNudgeDismissed && (
-          <div className="bg-amber-50/90 border border-amber-200 rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2 min-w-0">
-              <CloudUpload className="w-4 h-4 text-amber-700 shrink-0" />
-              <p className="text-[11px] text-amber-950 leading-snug">
-                יש לך כבר {myBooks.length} ספרים במצב אורח — חיבור ל-Google יגבה אותם בענן ויסנכרן בין מכשירים.
-              </p>
+          <div className="bg-amber-50/90 border border-amber-200 rounded-2xl p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+            <div className="flex items-start justify-between gap-2 min-w-0">
+              <div className="flex items-start gap-2 min-w-0">
+                <CloudUpload className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <p className="text-xs text-amber-950 leading-snug">
+                  יש לך כבר {myBooks.length} ספרים במצב אורח — חיבור ל-Google יגבה אותם בענן ויסנכרן בין מכשירים.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="סגירת הודעה"
+                onClick={() => {
+                  setGuestNudgeDismissed(true);
+                  try {
+                    window.sessionStorage.setItem(
+                      "bookmate_guest_nudge_dismissed",
+                      "1"
+                    );
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className="min-w-[36px] min-h-[36px] -m-1.5 flex items-center justify-center text-amber-700 hover:text-amber-950 shrink-0 sm:hidden"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={handleUpgradeGuestToGoogle}
-                className="h-8 px-2.5 rounded-xl bg-[#231F1D] text-white text-[11px] font-semibold"
+                className="w-full sm:w-auto h-9 px-3.5 rounded-xl bg-[#231F1D] text-white text-xs font-semibold"
               >
                 גיבוי ב-Google
               </button>
               <button
                 type="button"
                 aria-label="סגירת הודעה"
-                onClick={() => setGuestNudgeDismissed(true)}
-                className="p-1.5 text-amber-700 hover:text-amber-950"
+                onClick={() => {
+                  setGuestNudgeDismissed(true);
+                  try {
+                    window.sessionStorage.setItem(
+                      "bookmate_guest_nudge_dismissed",
+                      "1"
+                    );
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className="hidden sm:flex min-w-[36px] min-h-[36px] items-center justify-center text-amber-700 hover:text-amber-950"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
           </div>
@@ -677,6 +714,7 @@ export function BookMateApp() {
               setEditingBook(null);
               setFormOpen(true);
             }}
+            onOpenImport={() => setImportOpen(true)}
             onEditBook={(book) => {
               setEditingBook(book);
               setFormOpen(true);

@@ -3,6 +3,7 @@ import {
   fetchSteimatzkySuggestions,
   mergeAndRankSearchResults,
   normalizeHebrew,
+  searchBooknetHebrew,
   searchLibbyTelAviv,
   searchSimaniaHebrew,
   searchSteimatzkyHebrew,
@@ -53,14 +54,17 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const [libbyRes, steimatzkyRes, simaniaRes, suggestions] = await Promise.all([
-    searchLibbyTelAviv(q, 8),
-    searchSteimatzkyHebrew(q, 8),
-    searchSimaniaHebrew(q, 6),
-    fetchSteimatzkySuggestions(q, 5),
-  ]);
+  const [booknetRes, libbyRes, steimatzkyRes, simaniaRes, suggestions] =
+    await Promise.all([
+      searchBooknetHebrew(q, 8),
+      searchLibbyTelAviv(q, 8),
+      searchSteimatzkyHebrew(q, 8),
+      searchSimaniaHebrew(q, 6),
+      fetchSteimatzkySuggestions(q, 5),
+    ]);
 
   let candidates: SearchBookResult[] = [
+    ...booknetRes,
     ...libbyRes,
     ...steimatzkyRes,
     ...simaniaRes,
