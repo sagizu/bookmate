@@ -4,6 +4,7 @@ import { GoogleGenAI, Type } from "@google/genai";
 import { verifyFirebaseIdToken } from "@/lib/auth-server";
 import {
   findAppleBooksCover,
+  findGoogleBooksHebrewPages,
   findOpenLibraryPrintInfo,
   mapGenreTextToCanonical,
   normalizeHebrew,
@@ -242,22 +243,22 @@ async function computeSeriesLookup(
         }
       }
 
-      // Zero AI guessing for pages: deterministic Open Library print pages only
-      let finalPages: number | null = null;
-      if (englishTitle && (!coverUrl || !isHebrewOriginal)) {
+      // Zero AI guessing for pages: Google Books Hebrew print edition -> Open Library fallback
+      let finalPages = await findGoogleBooksHebrewPages(cleanTitle, author);
+      if (englishTitle && (!coverUrl || (finalPages === null && !isHebrewOriginal))) {
         try {
           const [appleCover, olInfo] = await Promise.all([
             !coverUrl
               ? findAppleBooksCover(englishTitle, englishAuthor)
               : Promise.resolve(null),
-            !isHebrewOriginal || !coverUrl
+            (finalPages === null && !isHebrewOriginal) || !coverUrl
               ? findOpenLibraryPrintInfo(englishTitle, englishAuthor)
               : Promise.resolve({ coverUrl: null, printPages: null }),
           ]);
           if (!coverUrl) {
             coverUrl = appleCover || olInfo.coverUrl;
           }
-          if (!isHebrewOriginal && olInfo.printPages !== null) {
+          if (finalPages === null && !isHebrewOriginal && olInfo.printPages !== null) {
             finalPages = olInfo.printPages;
           }
         } catch {
@@ -302,7 +303,7 @@ async function getCrossIsolateSeries(
         if (!res) throw new Error("SERIES_NOT_FOUND");
         return res;
       },
-      ["book-series-v4", cacheKey],
+      ["book-series-v5", cacheKey],
       { revalidate: CACHE_TTL_SEC }
     );
     return await cachedFn();

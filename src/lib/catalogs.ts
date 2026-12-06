@@ -906,6 +906,89 @@ export interface OpenLibraryPrintInfo {
 }
 
 /**
+ * Deterministic Hebrew printed-edition page count via Google Books API (server-side only).
+ * Requires GOOGLE_BOOKS_API_KEY env var. Returns null (never guesses!) when pageCount is missing or 0.
+ */
+export async function findGoogleBooksHebrewPages(
+  title: string,
+  author?: string | null
+): Promise<number | null> {
+  const apiKey = process.env.GOOGLE_BOOKS_API_KEY?.trim();
+  const cleanTitle = title.trim();
+  if (!apiKey || cleanTitle.length < 2) return null;
+
+  try {
+    const cleanAuthor = (author || "").trim();
+    const query = cleanAuthor ? `${cleanTitle} ${cleanAuthor}` : cleanTitle;
+    const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(
+      query
+    )}&maxResults=6&printType=books&key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(url, {
+      headers: { "User-Agent": "BookMateApp/1.0", Accept: "application/json" },
+      signal: AbortSignal.timeout(4000),
+      next: { revalidate: 86400 },
+    });
+    if (!res.ok) return null;
+
+    const data = (await res.json()) as {
+      items?: Array<{
+        volumeInfo?: {
+          title?: string;
+          authors?: string[];
+          pageCount?: number;
+          language?: string;
+        };
+      }>;
+    };
+
+    const items = data.items || [];
+    let best: { pages: number; score: number } | null = null;
+
+    for (const item of items) {
+      const v = item.volumeInfo;
+      if (!v?.title) continue;
+      const pages =
+        typeof v.pageCount === "number" &&
+        Number.isFinite(v.pageCount) &&
+        v.pageCount >= 20 &&
+        v.pageCount <= 3000
+          ? Math.round(v.pageCount)
+          : null;
+      if (pages === null) continue;
+
+      const isHebrew =
+        v.language === "iw" ||
+        v.language === "he" ||
+        /[\u0590-\u05FF]/.test(v.title);
+      if (!isHebrew) continue;
+
+      if (hasConflictingVolumeNumber(cleanTitle, v.title)) continue;
+      const rel = scoreSearchRelevance(
+        cleanTitle,
+        v.title,
+        (v.authors || []).join(" ")
+      );
+      if (rel < 65) continue;
+
+      const authorScore = scoreAuthorCompatibility(
+        cleanAuthor,
+        (v.authors || []).join(" ")
+      );
+      if (authorScore < 0) continue;
+
+      const total = rel + authorScore;
+      if (!best || total > best.score) {
+        best = { pages, score: total };
+      }
+    }
+
+    return best?.pages ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Deterministic printed-edition lookup via Open Library (median print pages + cover fallback).
  * Strictly validates title & author last name to avoid box-sets or wrong editions.
  */

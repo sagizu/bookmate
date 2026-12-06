@@ -4,6 +4,7 @@ import { GoogleGenAI, Type } from "@google/genai";
 import { verifyFirebaseIdToken } from "@/lib/auth-server";
 import {
   findAppleBooksCover,
+  findGoogleBooksHebrewPages,
   findHebrewBookCover,
   findOpenLibraryPrintInfo,
   mapGenreTextToCanonical,
@@ -78,48 +79,50 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
 - seriesName: שם הסדרה בעברית אם הספר חלק מסדרה, אחרת ""
 - seriesOrder: מספר הספר בסדרה (1..100) או 0 אם ספר בודד`;
 
-  // Run Gemini metadata lookup AND Hebrew cover search in parallel to avoid sequential waterfall!
-  const [{ result: res }, parallelHebrewCover] = await Promise.all([
-    generateWithFallback(
-      ai,
-      (model) =>
-        ai.models.generateContent({
-          model,
-          contents: prompt,
-          config: {
-            temperature: 0,
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                genre: { type: Type.STRING },
-                originalLanguage: { type: Type.STRING },
-                hasOfficialEnglishEdition: { type: Type.BOOLEAN },
-                englishTitle: { type: Type.STRING },
-                englishAuthor: { type: Type.STRING },
-                seriesName: { type: Type.STRING },
-                seriesOrder: { type: Type.INTEGER },
+  // Run Gemini metadata lookup, Hebrew cover search (Booknet), AND Google Books Hebrew print pages in parallel!
+  const [{ result: res }, parallelHebrewCover, googleHebrewPages] =
+    await Promise.all([
+      generateWithFallback(
+        ai,
+        (model) =>
+          ai.models.generateContent({
+            model,
+            contents: prompt,
+            config: {
+              temperature: 0,
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  genre: { type: Type.STRING },
+                  originalLanguage: { type: Type.STRING },
+                  hasOfficialEnglishEdition: { type: Type.BOOLEAN },
+                  englishTitle: { type: Type.STRING },
+                  englishAuthor: { type: Type.STRING },
+                  seriesName: { type: Type.STRING },
+                  seriesOrder: { type: Type.INTEGER },
+                },
+                required: [
+                  "genre",
+                  "originalLanguage",
+                  "hasOfficialEnglishEdition",
+                  "englishTitle",
+                  "englishAuthor",
+                  "seriesName",
+                  "seriesOrder",
+                ],
               },
-              required: [
-                "genre",
-                "originalLanguage",
-                "hasOfficialEnglishEdition",
-                "englishTitle",
-                "englishAuthor",
-                "seriesName",
-                "seriesOrder",
-              ],
             },
-          },
-        }),
-      ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3-flash-preview"],
-      10_000,
-      19_000
-    ),
-    skipCover
-      ? Promise.resolve(null)
-      : findHebrewBookCover(hebrewCoverQuery, author),
-  ]);
+          }),
+        ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3-flash-preview"],
+        10_000,
+        19_000
+      ),
+      skipCover
+        ? Promise.resolve(null)
+        : findHebrewBookCover(hebrewCoverQuery, author),
+      findGoogleBooksHebrewPages(hebrewCoverQuery, author),
+    ]);
 
   const rawText = (res.text || "{}").trim();
   const jsonMatch = rawText.match(/\{[\s\S]*\}/);
@@ -165,7 +168,8 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
   // (never overrides Hebrew-original books whose English translation may have different pagination),
   // combined in parallel with Apple Books cover lookup when Hebrew cover wasn't found.
   const needEnglishCover = !skipCover && !parallelHebrewCover && Boolean(englishTitle);
-  const needOpenLibraryPrintPages = !isHebrewOriginal && Boolean(englishTitle);
+  const needOpenLibraryPrintPages =
+    googleHebrewPages === null && !isHebrewOriginal && Boolean(englishTitle);
 
   const [appleCover, olInfo] = await Promise.all([
     needEnglishCover
@@ -180,8 +184,12 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
     ? cachedCoverUrl
     : parallelHebrewCover || appleCover || olInfo.coverUrl;
 
-  // Zero AI guessing for pages: only return deterministic printed edition pages from Open Library
-  const finalPages = !isHebrewOriginal ? olInfo.printPages : null;
+  // Zero AI guessing for pages:
+  // 1) Official Hebrew printed edition from Google Books API
+  // 2) Fallback: deterministic printed edition from Open Library (for translated books)
+  // 3) Otherwise null (manual entry)
+  const finalPages =
+    googleHebrewPages ?? (!isHebrewOriginal ? olInfo.printPages : null);
 
   return {
     genre: mapGenreTextToCanonical(parsed.genre),
@@ -226,7 +234,7 @@ async function getCrossIsolateMetadata(
         }
         return result;
       },
-      ["book-metadata-v4", cacheKey, skipCover ? "nocover" : "full"],
+      ["book-metadata-v5", cacheKey, skipCover ? "nocover" : "full"],
       { revalidate: CACHE_TTL_SEC }
     );
     return await cachedFn();

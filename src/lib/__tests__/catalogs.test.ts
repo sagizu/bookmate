@@ -8,6 +8,7 @@ import {
   decodeHtmlEntities,
   findAppleBooksCover,
   findBestBookCover,
+  findGoogleBooksHebrewPages,
   mapGenreTextToCanonical,
   mapOverdriveSubjectsToGenre,
   mergeAndRankSearchResults,
@@ -500,5 +501,58 @@ describe("parseBooknetHtml (primary Israeli printed book catalog)", () => {
       author: "פרידה מקפדן",
       coverUrl: "https://cdn.booknet.co.il/images/site/products/jpg/27700019958.jpg",
     });
+  });
+});
+
+describe("findGoogleBooksHebrewPages (deterministic Hebrew printed page count)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("returns verified Hebrew pageCount and ignores 0 or wrong-author entries", async () => {
+    const prev = process.env.GOOGLE_BOOKS_API_KEY;
+    process.env.GOOGLE_BOOKS_API_KEY = "test-gb-key";
+    try {
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            items: [
+              {
+                volumeInfo: {
+                  title: "שלוש קומות",
+                  authors: ["אשכול נבו"],
+                  pageCount: 272,
+                  language: "iw",
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      );
+      expect(await findGoogleBooksHebrewPages("שלוש קומות", "אשכול נבו")).toBe(272);
+
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            items: [
+              {
+                volumeInfo: {
+                  title: "כסף טוב",
+                  authors: ["שאול אמסטרדמסקי"],
+                  pageCount: 0,
+                  language: "iw",
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      );
+      expect(await findGoogleBooksHebrewPages("כסף טוב", "שאול אמסטרדמסקי")).toBeNull();
+    } finally {
+      if (prev === undefined) delete process.env.GOOGLE_BOOKS_API_KEY;
+      else process.env.GOOGLE_BOOKS_API_KEY = prev;
+    }
   });
 });
