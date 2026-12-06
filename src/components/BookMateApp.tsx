@@ -32,6 +32,7 @@ import {
   createBooksBatch,
   deleteBook,
   dismissRecommendation,
+  patchBook,
   subscribeDismissedRecommendations,
   subscribeUserBooks,
   updateBook,
@@ -63,6 +64,8 @@ export function BookMateApp() {
   const [formOpen, setFormOpen] = useState(false);
   const [editingBook, setEditingBook] = useState<Book | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [authVersion, setAuthVersion] = useState(0);
+  const [pendingGoogleSwitch, setPendingGoogleSwitch] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
@@ -184,7 +187,10 @@ export function BookMateApp() {
     try {
       const cred = await linkWithPopup(user, googleProvider);
       const linkedUser = cred.user;
+      // Force JWT refresh so Firestore sees the newly linked email & email_verified claims!
+      await linkedUser.getIdToken(true);
       setUser(linkedUser);
+      setAuthVersion((v) => v + 1);
       const isNowGuest =
         linkedUser.isAnonymous || !linkedUser.email || !linkedUser.emailVerified;
       await upsertUserProfile({
@@ -202,14 +208,31 @@ export function BookMateApp() {
     } catch (err) {
       const code = (err as { code?: string })?.code || "";
       if (code === "auth/credential-already-in-use") {
-        try {
-          await signInWithPopup(auth, googleProvider);
-          showToast("התחברת לחשבון ה-Google הקיים שלך.");
-        } catch {
-          showToast("לא ניתן היה להתחבר כרגע. אפשר לנסות שוב.");
+        if (myBooks.length > 0) {
+          setPendingGoogleSwitch(true);
+        } else {
+          try {
+            await signInWithPopup(auth, googleProvider);
+            showToast("התחברת לחשבון ה-Google הקיים שלך.");
+          } catch {
+            showToast("לא ניתן היה להתחבר כרגע. אפשר לנסות שוב.");
+          }
         }
       } else if (code !== "auth/popup-closed-by-user") {
         showToast("לא ניתן היה לחבר כרגע. אפשר לנסות שוב.");
+      }
+    }
+  };
+
+  const handleConfirmSwitchToExistingGoogle = async () => {
+    setPendingGoogleSwitch(false);
+    try {
+      await signInWithPopup(auth, googleProvider);
+      showToast("התחברת לחשבון ה-Google הקיים שלך.");
+    } catch (err) {
+      const code = (err as { code?: string })?.code || "";
+      if (code !== "auth/popup-closed-by-user") {
+        showToast("לא ניתן היה להתחבר כרגע. אפשר לנסות שוב.");
       }
     }
   };
@@ -218,7 +241,7 @@ export function BookMateApp() {
   const handleCloseSettings = useCallback(() => setSettingsOpen(false), []);
   const getIdToken = useCallback(
     () => (user ? user.getIdToken() : Promise.resolve("")),
-    [user]
+    [user, authVersion]
   );
 
   const handleShareApp = async () => {
@@ -305,22 +328,15 @@ export function BookMateApp() {
               englishAuthor?: string | null;
             };
             if (!data.coverUrl) return;
-            await updateBook(user.uid, book.id, {
-              title: book.title,
-              author: book.author,
-              genre: book.genre,
-              pages: book.pages ?? data.pages ?? null,
-              englishTitle: book.englishTitle ?? data.englishTitle ?? null,
-              englishAuthor: book.englishAuthor ?? data.englishAuthor ?? null,
-              seriesName: book.seriesName,
-              seriesOrder: book.seriesOrder,
+            await patchBook(user.uid, book.id, {
               coverUrl: data.coverUrl,
-              rating: book.rating,
-              status: book.status,
-              notes: book.notes,
-              source: book.source,
-              libbyId: book.libbyId,
-              finishedAt: book.finishedAt,
+              ...(!book.pages && data.pages ? { pages: data.pages } : {}),
+              ...(!book.englishTitle && data.englishTitle
+                ? { englishTitle: data.englishTitle }
+                : {}),
+              ...(!book.englishAuthor && data.englishAuthor
+                ? { englishAuthor: data.englishAuthor }
+                : {}),
             });
             filled++;
           } catch {
@@ -533,10 +549,15 @@ export function BookMateApp() {
           <StatsTab
             books={myBooks}
             userName={
-              isGuest ? "מצב אורח" : user.displayName || user.email || "קורא/ת"
+              isGuest ? "" : user.displayName || user.email || ""
             }
+            isGuest={isGuest}
             onEditBook={(book) => {
               setEditingBook(book);
+              setFormOpen(true);
+            }}
+            onOpenAdd={() => {
+              setEditingBook(null);
               setFormOpen(true);
             }}
             onNotify={showToast}
@@ -624,6 +645,42 @@ export function BookMateApp() {
         onUpgradeToGoogle={handleUpgradeGuestToGoogle}
         onShareApp={handleShareApp}
       />
+
+      {/* Confirmation when linking Guest to an ALREADY-EXISTING Google account */}
+      {pendingGoogleSwitch && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-[2px] p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPendingGoogleSwitch(false);
+          }}
+        >
+          <div className="w-full max-w-sm bg-white rounded-3xl p-5 border border-[#EAE1D4] shadow-2xl space-y-3.5">
+            <h3 className="font-serif-he text-lg font-bold text-[#231F1D]">
+              לחשבון Google זה כבר קיימת ספרייה
+            </h3>
+            <p className="text-xs text-[#524942] leading-relaxed">
+              מעבר לחשבון Google הקיים יחליף את התצוגה לספרייה השמורה בו, ו-
+              {myBooks.length} הספרים שבמצב האורח הנוכחי לא יועברו אליו. להמשיך?
+            </p>
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={handleConfirmSwitchToExistingGoogle}
+                className="flex-1 h-10 rounded-xl bg-[#B85038] hover:bg-[#973D28] text-white text-xs font-semibold"
+              >
+                מעבר לחשבון הקיים
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingGoogleSwitch(false)}
+                className="px-4 h-10 rounded-xl bg-[#FAF7F2] border border-[#DED3C3] text-[#524942] text-xs font-semibold"
+              >
+                ביטול
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Toast Notification */}
       {toast && (

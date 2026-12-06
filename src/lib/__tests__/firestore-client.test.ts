@@ -5,16 +5,17 @@ import {
 } from "@/lib/firestore-client";
 
 describe("sanitizeHttpUrl", () => {
-  it("allows http and https URLs and rejects unsafe schemes", () => {
+  it("upgrades http to https, allows valid https URLs, and rejects unsafe or hostless URLs", () => {
     expect(sanitizeHttpUrl("https://example.com/cover.jpg")).toBe(
       "https://example.com/cover.jpg"
     );
     expect(sanitizeHttpUrl("http://example.com/cover.jpg")).toBe(
-      "http://example.com/cover.jpg"
+      "https://example.com/cover.jpg"
     );
     expect(sanitizeHttpUrl("HTTPS://example.com/cover.jpg")).toBe(
       "https://example.com/cover.jpg"
     );
+    expect(sanitizeHttpUrl("https:///missing-host.jpg")).toBeNull();
     expect(sanitizeHttpUrl("https://example.com/bad\nurl")).toBeNull();
     expect(sanitizeHttpUrl("javascript:alert(1)")).toBeNull();
     expect(sanitizeHttpUrl("data:image/png;base64,abc")).toBeNull();

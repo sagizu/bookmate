@@ -15,7 +15,7 @@ const frankRuhl = Frank_Ruhl_Libre({
 });
 
 export const metadata: Metadata = {
-  title: "BookMate — הספרייה שלנו והמלצות AI",
+  title: "BookMate — הספרייה האישית והמלצות AI",
   description:
     "ספריית ספרים אישית עם ציונים והמלצות AI מדויקות לספרים בעברית (עברית וליבי בית אריאלה)",
   manifest: "/manifest.json",

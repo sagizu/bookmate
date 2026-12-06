@@ -15,6 +15,7 @@ import {
   parseSimaniaMetaDescription,
   parseSteimatzkyHtml,
   scoreSearchRelevance,
+  searchSteimatzkyHebrew,
   verifyLibbyBook,
 } from "@/lib/catalogs";
 import type { SearchBookResult } from "@/types/book";
@@ -362,6 +363,74 @@ describe("findBestBookCover", () => {
       "Freida McFadden"
     );
     expect(wrongSequel).toBeNull();
+  });
+
+  it("never assigns a sequel cover (Housemaid's Secret / Dune Messiah) to Book #1 on Apple Books", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("Housemaid")) {
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                trackName: "The Housemaid's Secret",
+                artistName: "Freida McFadden",
+                artworkUrl100: "https://is1-ssl.mzstatic.com/book2/100x100bb.jpg",
+              },
+              {
+                trackName: "The Housemaid: An absolutely addictive psychological thriller",
+                artistName: "Freida McFadden",
+                artworkUrl100: "https://is1-ssl.mzstatic.com/book1/100x100bb.jpg",
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("Dune")) {
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                trackName: "Dune Messiah",
+                artistName: "Frank Herbert",
+                artworkUrl100: "https://is1-ssl.mzstatic.com/dune2/100x100bb.jpg",
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ results: [] }), { status: 200 });
+    });
+
+    const housemaid1 = await findAppleBooksCover("The Housemaid", "Freida McFadden");
+    expect(housemaid1).toBe("https://is1-ssl.mzstatic.com/book1/400x600bb.jpg");
+
+    const dune1 = await findAppleBooksCover("Dune", "Frank Herbert");
+    expect(dune1).toBeNull();
+  });
+
+  it("blocks external SSRF redirects and abuse redirects in searchSteimatzkyHebrew", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://evil.example.com/steal" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 302,
+          headers: { location: "//abuse.spd.co.il" },
+        })
+      );
+
+    expect(await searchSteimatzkyHebrew("ספר בדיקה")).toEqual([]);
+    expect(await searchSteimatzkyHebrew("ספר בדיקה 2")).toEqual([]);
+    // Must not follow either redirect
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 });
 

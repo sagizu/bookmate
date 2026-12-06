@@ -8,6 +8,7 @@ import {
   FileText,
   Flame,
   Library,
+  Plus,
   Share2,
   Star,
   Target,
@@ -21,7 +22,9 @@ import type { Book } from "@/types/book";
 interface StatsTabProps {
   books: Book[];
   userName: string;
+  isGuest?: boolean;
   onEditBook: (book: Book) => void;
+  onOpenAdd?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -30,7 +33,9 @@ const GOAL_STORAGE_KEY = "bookmate_annual_goal";
 export function StatsTab({
   books,
   userName,
+  isGuest = false,
   onEditBook,
+  onOpenAdd,
   onNotify,
 }: StatsTabProps) {
   const currentYear = new Date().getFullYear();
@@ -131,7 +136,9 @@ export function StatsTab({
           <div>
             <h2 className="font-serif-he text-xl font-bold text-[#231F1D] flex items-center gap-2">
               <Trophy className="w-5 h-5 text-[#D98A2B]" />
-              האזור האישי של {userName.split(" ")[0]}
+              {isGuest || !userName.trim() || userName.startsWith("מצב ")
+                ? "האזור האישי שלך"
+                : `האזור האישי של ${userName.split(" ")[0]}`}
             </h2>
             <p className="text-xs text-[#6C6259] mt-0.5">
               סיכום קריאה, עמודים, ז&apos;אנרים ותובנות אישיות
@@ -304,7 +311,7 @@ export function StatsTab({
           <p className="text-[11px] text-[#9B8F82]">
             {stats.masterpiecesCount > 0
               ? `${stats.masterpiecesCount} ספרי מופת (9–10)`
-              : "דרג/י ספרים לקבלת ממוצע"}
+              : "דירוג ספרים יציג כאן ממוצע"}
           </p>
         </div>
 
@@ -334,15 +341,27 @@ export function StatsTab({
           <p className="text-xs text-[#6C6259]">
             הוספת ספרים שנקראו תציג כאן גרפים, סה&quot;כ עמודים וז&apos;אנרים מובילים.
           </p>
-          {selectedYear !== "all" && (
-            <button
-              type="button"
-              onClick={() => setSelectedYear("all")}
-              className="text-xs font-semibold text-[#B85038] underline"
-            >
-              מעבר לסיכום כל הזמנים
-            </button>
-          )}
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            {selectedYear !== "all" && (
+              <button
+                type="button"
+                onClick={() => setSelectedYear("all")}
+                className="text-xs font-semibold text-[#B85038] underline px-2 py-1"
+              >
+                מעבר לסיכום כל הזמנים
+              </button>
+            )}
+            {books.length === 0 && onOpenAdd && (
+              <button
+                type="button"
+                onClick={onOpenAdd}
+                className="px-4 py-2 rounded-xl bg-[#B85038] hover:bg-[#973D28] text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm"
+              >
+                <Plus className="w-4 h-4" />
+                הוספת ספר או סדרה
+              </button>
+            )}
+          </div>
         </div>
       )}
 

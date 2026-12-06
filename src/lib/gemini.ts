@@ -43,6 +43,8 @@ export interface RecommendRequestInput {
 interface RawCandidate {
   title: string;
   author: string;
+  originalLanguage?: string;
+  hasOfficialEnglishEdition?: boolean;
   englishTitle?: string;
   englishAuthor?: string;
   seriesName?: string;
@@ -481,10 +483,19 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
             properties: {
               title: { type: Type.STRING, description: "שם הספר המדויק בעברית" },
               author: { type: Type.STRING, description: "שם המחבר בעברית" },
+              originalLanguage: {
+                type: Type.STRING,
+                description: 'שפת המקור של הספר: "he" / "en" / "other"',
+              },
+              hasOfficialEnglishEdition: {
+                type: Type.BOOLEAN,
+                description:
+                  "true רק אם הספר יצא רשמית באנגלית (מקור אנגלי או תרגום אנגלי רשמי). לעולם אל תמציא תרגום מילולי!",
+              },
               englishTitle: {
                 type: Type.STRING,
                 description:
-                  "השם הרשמי באנגלית (שם המקור או תרגום רשמי מוכר לאנגלית; מחרוזת ריקה אם ספר ישראלי שלא תורגם)",
+                  'השם הרשמי באנגלית, או "" אם hasOfficialEnglishEdition=false',
               },
               englishAuthor: {
                 type: Type.STRING,
@@ -518,6 +529,8 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
             required: [
               "title",
               "author",
+              "originalLanguage",
+              "hasOfficialEnglishEdition",
               "genre",
               "shortSynopsis",
               "reason",
@@ -559,11 +572,22 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
     seriesOrder: b.seriesOrder ?? null,
   }));
 
+  const isIsraeliOriginalMood =
+    input.moodLabel.includes("מקור ישראלי") ||
+    input.moodPromptHint.includes("ספרות מקור ישראלית בלבד");
+
   const seenTitles = new Set<string>();
   const seenAuthors = new Set<string>();
 
   const filteredCandidates = candidates.filter((c) => {
     if (!c?.title?.trim()) return false;
+    if (
+      isIsraeliOriginalMood &&
+      c.originalLanguage &&
+      c.originalLanguage.toLowerCase() !== "he"
+    ) {
+      return false;
+    }
     const normTitle = normalizeHebrew(c.title);
     const baseNorm = normalizeHebrew(parseNumberedHebrewTitle(c.title).baseTitle);
     const normAuthor = normalizeHebrew(c.author || "");
@@ -641,8 +665,14 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
         searchUrl: buildEvritSearchUrl(c.title, c.author),
       };
 
-    const cleanEnTitle = c.englishTitle?.trim() || null;
-    const cleanEnAuthor = c.englishAuthor?.trim() || null;
+    const isHebrewWithoutEnglish =
+      c.originalLanguage?.toLowerCase() === "he" &&
+      c.hasOfficialEnglishEdition === false;
+    const cleanEnTitle = isHebrewWithoutEnglish
+      ? null
+      : c.englishTitle?.trim() || null;
+    const cleanEnAuthor =
+      cleanEnTitle && c.englishAuthor?.trim() ? c.englishAuthor.trim() : null;
     const cleanSeriesName = c.seriesName?.trim() || null;
     const cleanSeriesOrder =
       cleanSeriesName &&

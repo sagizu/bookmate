@@ -153,8 +153,8 @@ export function parseSteimatzkyHtml(html: string, limit = 8): SearchBookResult[]
         : "";
 
       const coverUrl =
-        parsed.image && parsed.image.startsWith("http")
-          ? parsed.image
+        parsed.image && /^https?:\/\/[^/\s]+/i.test(parsed.image)
+          ? parsed.image.replace(/^https?:\/\//i, "https://")
           : null;
 
       results.push({
@@ -386,20 +386,31 @@ export async function searchSteimatzkyHebrew(
       signal: AbortSignal.timeout(4500),
       next: { revalidate: 600 },
     });
-    // Bail out immediately if Steimatzky's anti-burst gate redirects to abuse.spd.co.il
+    // Bail out immediately on non-Steimatzky or abuse redirects (SSRF + anti-burst guard)
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get("location") || "";
       if (!loc || loc.includes("abuse.")) return [];
-      const followUrl = loc.startsWith("http")
-        ? loc
-        : `https://www.steimatzky.co.il${loc.startsWith("/") ? "" : "/"}${loc}`;
-      const followRes = await fetch(followUrl, {
+      let followUrl: URL;
+      try {
+        followUrl = new URL(loc, "https://www.steimatzky.co.il");
+      } catch {
+        return [];
+      }
+      if (
+        followUrl.protocol !== "https:" ||
+        (followUrl.hostname !== "www.steimatzky.co.il" &&
+          followUrl.hostname !== "steimatzky.co.il")
+      ) {
+        return [];
+      }
+      const followRes = await fetch(followUrl.toString(), {
         headers: {
           "User-Agent": USER_AGENT,
           "Accept-Language": "he-IL,he;q=0.9",
         },
         redirect: "manual",
-        signal: AbortSignal.timeout(3500),
+        signal: AbortSignal.timeout(3000),
+        next: { revalidate: 600 },
       });
       if (!followRes.ok) return [];
       return parseSteimatzkyHtml(await followRes.text(), limit);
@@ -842,15 +853,18 @@ export async function findOpenLibraryBookCover(
     const matched = olData.docs?.find((d) => {
       if (typeof d.cover_i !== "number") return false;
       const docTitle = normalizeHebrew(d.title || "");
+      if (!docTitle) return true;
+      const docWords = docTitle.split(" ").filter((w) => w.length > 1);
+      const wordDiff = Math.abs(docWords.length - enTitleWords.length);
       const titleMatches =
-        !docTitle ||
         docTitle === normEnTitle ||
-        docTitle.includes(normEnTitle) ||
-        normEnTitle.includes(docTitle) ||
+        ((docTitle.includes(normEnTitle) || normEnTitle.includes(docTitle)) &&
+          wordDiff <= 1) ||
         (enTitleWords.length > 0 &&
-          enTitleWords.filter((w) => docTitle.includes(w)).length /
+          wordDiff <= 1 &&
+          enTitleWords.filter((w) => docWords.includes(w)).length /
             enTitleWords.length >=
-            0.7);
+            0.75);
       if (!titleMatches) return false;
 
       if (normEnAuthorLast && Array.isArray(d.author_name) && d.author_name.length > 0) {
@@ -933,14 +947,26 @@ export async function findAppleBooksCover(
         if (artistNorm && !artistNorm.includes(authorLast)) return false;
       }
 
-      const candNorm = normalizeEnglishForMatch(rawTitle);
-      if (!candNorm) return false;
-      if (candNorm === targetNorm || candNorm.startsWith(targetNorm)) return true;
+      // Strip subtitle after ':', ' - ', or '(' so "The Housemaid: An Addictive Thriller" matches
+      // while sequels like "The Housemaid's Secret" or "Dune Messiah" do NOT match Book #1!
+      const primaryRawTitle = rawTitle.split(/\s*(?::|\(|—|–|\s-\s)\s*/)[0] || rawTitle;
+      const candPrimaryNorm = normalizeEnglishForMatch(primaryRawTitle);
+      const candFullNorm = normalizeEnglishForMatch(rawTitle);
+      if (!candPrimaryNorm) return false;
+      if (candPrimaryNorm === targetNorm || candFullNorm === targetNorm) {
+        return true;
+      }
       if (targetWords.length === 0) return false;
 
-      const candWords = new Set(candNorm.split(" ").filter((w) => w.length > 1));
-      const matched = targetWords.filter((w) => candWords.has(w)).length;
-      return matched / targetWords.length >= 0.75;
+      const candWords = candPrimaryNorm.split(" ").filter((w) => w.length > 1);
+      const candWordSet = new Set(candWords);
+      const matched = targetWords.filter((w) => candWordSet.has(w)).length;
+      const extraWords = candWords.filter((w) => !targetWords.includes(w)).length;
+      // Strict precision + recall: never let a sequel with extra title words match a short Book #1 title
+      if (targetWords.length <= 2) {
+        return matched === targetWords.length && extraWords === 0;
+      }
+      return matched / targetWords.length >= 0.75 && extraWords <= 1;
     });
 
     if (hit?.artworkUrl100) {

@@ -32,8 +32,9 @@ export function sanitizeHttpUrl(url: string | null | undefined): string | null {
   if (!url) return null;
   const trimmed = url.trim().slice(0, 1500);
   if (/[\s\r\n]/.test(trimmed)) return null;
-  if (/^https?:\/\/.+/i.test(trimmed)) {
-    return trimmed.replace(/^https?/i, (proto) => proto.toLowerCase());
+  if (/^https?:\/\/[^/\s]+(\/[^\s]*)?$/i.test(trimmed)) {
+    // Always store HTTPS so CSP (img-src 'self' https:) never blocks saved covers
+    return trimmed.replace(/^https?:\/\//i, "https://");
   }
   return null;
 }
@@ -264,31 +265,107 @@ export async function updateBook(
   });
 }
 
+export interface BookPatchInput {
+  coverUrl?: string | null;
+  pages?: number | null;
+  englishTitle?: string | null;
+  englishAuthor?: string | null;
+  genre?: string | null;
+  status?: BookStatus;
+  rating?: number | null;
+  finishedAt?: string | null;
+}
+
+/**
+ * Narrow partial update so background cover/metadata fills or 1-tap status changes
+ * never overwrite unrelated fields edited concurrently by the user.
+ */
+export async function patchBook(
+  uid: string,
+  bookId: string,
+  patch: BookPatchInput
+): Promise<void> {
+  const clean: Record<string, unknown> = { updatedAt: serverTimestamp() };
+  if ("coverUrl" in patch) {
+    clean.coverUrl = sanitizeHttpUrl(patch.coverUrl);
+  }
+  if ("pages" in patch) {
+    clean.pages =
+      patch.pages !== null &&
+      patch.pages !== undefined &&
+      Number.isFinite(patch.pages) &&
+      Math.round(patch.pages) >= 1 &&
+      Math.round(patch.pages) <= 10000
+        ? Math.round(patch.pages)
+        : null;
+  }
+  if ("englishTitle" in patch) {
+    clean.englishTitle = patch.englishTitle
+      ? patch.englishTitle.trim().slice(0, 250) || null
+      : null;
+  }
+  if ("englishAuthor" in patch) {
+    clean.englishAuthor = patch.englishAuthor
+      ? patch.englishAuthor.trim().slice(0, 200) || null
+      : null;
+  }
+  if ("genre" in patch) {
+    clean.genre = patch.genre ? patch.genre.trim().slice(0, 60) || null : null;
+  }
+  if ("status" in patch && patch.status && VALID_STATUSES.includes(patch.status)) {
+    clean.status = patch.status;
+  }
+  if ("rating" in patch) {
+    clean.rating =
+      patch.rating !== null &&
+      patch.rating !== undefined &&
+      Number.isFinite(patch.rating) &&
+      Math.round(patch.rating) >= 1 &&
+      Math.round(patch.rating) <= 10
+        ? Math.round(patch.rating)
+        : null;
+  }
+  if ("finishedAt" in patch) {
+    clean.finishedAt = patch.finishedAt
+      ? patch.finishedAt.trim().slice(0, 30) || null
+      : null;
+  }
+  await updateDoc(doc(db, "users", uid, "books", bookId), clean);
+}
+
 export async function deleteBook(uid: string, bookId: string): Promise<void> {
   await deleteDoc(doc(db, "users", uid, "books", bookId));
 }
 
 export function subscribeDismissedRecommendations(
   uid: string,
-  onData: (items: DismissedRecommendation[]) => void
+  onData: (items: DismissedRecommendation[]) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   const q = query(
     collection(db, "users", uid, "dismissedRecommendations"),
     orderBy("createdAt", "desc"),
     limit(200)
   );
-  return onSnapshot(q, (snap) => {
-    const items: DismissedRecommendation[] = snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        title: String(data.title || ""),
-        author: String(data.author || ""),
-        createdAt: toDate(data.createdAt),
-      };
-    });
-    onData(items);
-  });
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: DismissedRecommendation[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          title: String(data.title || ""),
+          author: String(data.author || ""),
+          createdAt: toDate(data.createdAt),
+        };
+      });
+      onData(items);
+    },
+    (err) => {
+      if (onError) onError(err);
+      else console.warn("Dismissed recommendations listener warning:", err);
+    }
+  );
 }
 
 export async function dismissRecommendation(

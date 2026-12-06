@@ -358,7 +358,7 @@ export function BookFormModal({
         filledCount++;
       }
       if (data.coverUrl) {
-        setCoverUrl((prev) => (prev ? prev : data.coverUrl!));
+        setCoverUrl((prev) => (manualTrigger || !prev ? data.coverUrl! : prev));
         filledCount++;
       }
       if (data.englishTitle) {
@@ -369,10 +369,12 @@ export function BookFormModal({
         setEnglishAuthor(data.englishAuthor);
       }
       if (data.seriesName) {
-        setSeriesName((prev) => (prev ? prev : data.seriesName!));
+        setSeriesName((prev) => (manualTrigger || !prev ? data.seriesName! : prev));
       }
       if (data.seriesOrder) {
-        setSeriesOrder((prev) => (prev ? prev : String(data.seriesOrder)));
+        setSeriesOrder((prev) =>
+          manualTrigger || !prev ? String(data.seriesOrder) : prev
+        );
       }
 
       if (manualTrigger) {
@@ -907,6 +909,9 @@ export function BookFormModal({
                         setEnglishTitle(null);
                         setEnglishAuthor(null);
                         setLibbyId(null);
+                        if (!editingBook) {
+                          setCoverUrl(null);
+                        }
                       }}
                       placeholder="למשל: שלוש קומות"
                       className="w-full h-10 px-3 rounded-xl bg-[#FAF7F2] border border-[#E5DACB] focus:border-[#B85038] outline-none text-[16px] sm:text-sm font-medium"
@@ -949,7 +954,7 @@ export function BookFormModal({
                           author,
                           false,
                           true,
-                          Boolean(coverUrl)
+                          false
                         )
                       }
                       className="text-[11px] font-semibold text-[#B85038] hover:underline inline-flex items-center gap-1"
