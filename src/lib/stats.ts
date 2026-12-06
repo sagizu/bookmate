@@ -1,3 +1,4 @@
+import { normalizeSeriesName } from "@/lib/book-urls";
 import type { Book, BookSource } from "@/types/book";
 
 export const HEBREW_MONTHS_SHORT = [
@@ -53,13 +54,15 @@ export interface ReadingStats {
   topAuthors: AuthorStat[];
   sourceBreakdown: SourceStat[];
   libbyCount: number;
+  seriesCompletedCount: number;
+  seriesActiveCount: number;
   topBooks: Book[];
   longestBook: Book | null;
 }
 
 const SOURCE_LABELS: Record<BookSource, string> = {
   evrit: "עברית",
-  libby: "ליבי (בית אריאלה)",
+  libby: "ליבי (הספרייה הדיגיטלית)",
   print: "ספר מודפס",
   other: "אחר",
 };
@@ -218,6 +221,29 @@ export function computeReadingStats(
 
   const libbyCount = sourceMap.get("libby") || 0;
 
+  // Series progress (active vs completed across library)
+  const seriesMap = new Map<string, Book[]>();
+  for (const b of books) {
+    const key = normalizeSeriesName(b.seriesName);
+    if (!key) continue;
+    const arr = seriesMap.get(key) || [];
+    arr.push(b);
+    seriesMap.set(key, arr);
+  }
+  let seriesCompletedCount = 0;
+  let seriesActiveCount = 0;
+  for (const items of seriesMap.values()) {
+    if (items.length < 2) continue;
+    const readCount = items.filter((b) => b.status === "read").length;
+    const hasUnread = items.some(
+      (b) => b.status === "reading" || b.status === "want_to_read"
+    );
+    if (readCount >= 2 && !hasUnread) seriesCompletedCount++;
+    else if (readCount > 0 || items.some((b) => b.status === "reading")) {
+      seriesActiveCount++;
+    }
+  }
+
   // Top rated books
   const topBooks = [...ratedBooks]
     .sort((a, b) => (b.rating || 0) - (a.rating || 0))
@@ -241,6 +267,8 @@ export function computeReadingStats(
     topAuthors,
     sourceBreakdown,
     libbyCount,
+    seriesCompletedCount,
+    seriesActiveCount,
     topBooks,
     longestBook,
   };

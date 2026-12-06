@@ -604,11 +604,11 @@ export function BookFormModal({
       console.error("Book save failed:", err);
       const code = (err as { code?: string })?.code || "";
       if (code === "permission-denied") {
-        setError("אין הרשאת שמירה לחשבון זה. נסה/י להתנתק ולהתחבר מחדש.");
+        setError("אין הרשאת שמירה לחשבון זה. אפשר להתנתק ולהתחבר מחדש.");
       } else if (err instanceof Error && err.message) {
         setError(`שגיאה בשמירת הספר: ${err.message}`);
       } else {
-        setError("שגיאה בשמירת הספר. נסה/י שוב.");
+        setError("שגיאה בשמירת הספר. אפשר לנסות שוב.");
       }
     } finally {
       setSaving(false);
@@ -653,7 +653,7 @@ export function BookFormModal({
       onClose();
     } catch (err) {
       console.error("Series save failed:", err);
-      setSeriesError("לא הצלחנו לשמור את הסדרה כרגע. נסה/י שוב.");
+      setSeriesError("לא הצלחנו לשמור את הסדרה כרגע. אפשר לנסות שוב.");
     } finally {
       setSaving(false);
       submitLockRef.current = false;
@@ -1094,7 +1094,7 @@ export function BookFormModal({
               {/* Source */}
               <div className="space-y-2">
                 <label className="text-sm font-medium text-[#231F1D]">
-                  איפה קראת / מתכנן/ת לקרוא?
+                  מקור הקריאה
                 </label>
                 <div className="grid grid-cols-4 gap-2">
                   {SOURCE_OPTIONS.map((opt) => (
@@ -1417,6 +1417,20 @@ export function BookFormModal({
                                   placeholder="שם הכרך..."
                                   className="flex-1 min-w-0 font-semibold text-[16px] sm:text-sm text-[#231F1D] bg-transparent border-b border-transparent focus:border-[#DED3C3] outline-none"
                                 />
+                                {item.key.startsWith("manual-") && (
+                                  <button
+                                    type="button"
+                                    aria-label="הסרת כרך ידני"
+                                    onClick={() =>
+                                      setSeriesItems((prev) =>
+                                        prev.filter((x) => x.key !== item.key)
+                                      )
+                                    }
+                                    className="p-1 rounded-lg text-[#9B8F82] hover:text-red-600 hover:bg-red-50 shrink-0"
+                                  >
+                                    <X className="w-4 h-4" />
+                                  </button>
+                                )}
                               </div>
 
                               <div className="flex items-center gap-1.5 flex-wrap">
@@ -1436,88 +1450,87 @@ export function BookFormModal({
                                   </span>
                                 )}
                               </div>
-
-                              {item.selected && (
-                                <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5">
-                                  {/* Per-book Status */}
-                                  <div className="inline-flex rounded-xl bg-[#FAF7F2] p-0.5 border border-[#EAE1D4]">
-                                    {STATUS_OPTIONS.map((opt) => (
-                                      <button
-                                        key={opt.value}
-                                        type="button"
-                                        onClick={() =>
-                                          setSeriesItems((prev) =>
-                                            prev.map((x) =>
-                                              x.key === item.key
-                                                ? {
-                                                    ...x,
-                                                    status: opt.value,
-                                                    rating:
-                                                      opt.value ===
-                                                      "want_to_read"
-                                                        ? null
-                                                        : x.rating,
-                                                  }
-                                                : x
-                                            )
-                                          )
-                                        }
-                                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors ${
-                                          item.status === opt.value
-                                            ? "bg-[#231F1D] text-white"
-                                            : "text-[#6C6259]"
-                                        }`}
-                                      >
-                                        {opt.short}
-                                      </button>
-                                    ))}
-                                  </div>
-
-                                  {/* Per-book Rating Pill (expands inline compact picker) */}
-                                  {item.status !== "want_to_read" && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setExpandedRatingKey(
-                                          isRatingOpen ? null : item.key
-                                        )
-                                      }
-                                      className={`px-2.5 py-1 rounded-xl text-xs font-bold inline-flex items-center gap-1 border transition-colors ${
-                                        item.rating !== null
-                                          ? "bg-[#D98A2B]/15 text-[#9A5D12] border-[#D98A2B]/30"
-                                          : "bg-[#FAF7F2] text-[#524942] border-[#DED3C3]"
-                                      }`}
-                                    >
-                                      <Star className="w-3.5 h-3.5 fill-current" />
-                                      {item.rating !== null
-                                        ? `${item.rating}/10`
-                                        : "דירוג 1–10"}
-                                    </button>
-                                  )}
-                                </div>
-                              )}
-
-                              {/* Inline Compact Rating Picker */}
-                              {item.selected &&
-                                isRatingOpen &&
-                                item.status !== "want_to_read" && (
-                                  <RatingPicker
-                                    compact
-                                    value={item.rating}
-                                    onChange={(val) => {
-                                      setSeriesItems((prev) =>
-                                        prev.map((x) =>
-                                          x.key === item.key
-                                            ? { ...x, rating: val }
-                                            : x
-                                        )
-                                      );
-                                      setExpandedRatingKey(null);
-                                    }}
-                                  />
-                                )}
                             </div>
                           </div>
+
+                          {/* Full-width per-book controls bar (avoids 360px horizontal squeeze) */}
+                          {item.selected && (
+                            <div className="mt-2.5 pt-2.5 border-t border-[#F4EFE7] space-y-2">
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <div className="grid grid-cols-4 gap-0.5 flex-1 min-w-[200px] rounded-xl bg-[#FAF7F2] p-0.5 border border-[#EAE1D4]">
+                                  {STATUS_OPTIONS.map((opt) => (
+                                    <button
+                                      key={opt.value}
+                                      type="button"
+                                      onClick={() =>
+                                        setSeriesItems((prev) =>
+                                          prev.map((x) =>
+                                            x.key === item.key
+                                              ? {
+                                                  ...x,
+                                                  status: opt.value,
+                                                  rating:
+                                                    opt.value === "want_to_read"
+                                                      ? null
+                                                      : x.rating,
+                                                }
+                                              : x
+                                          )
+                                        )
+                                      }
+                                      className={`py-1.5 px-1 rounded-lg text-[11px] font-medium transition-colors text-center ${
+                                        item.status === opt.value
+                                          ? opt.value === "dnf"
+                                            ? "bg-amber-700 text-white"
+                                            : "bg-[#231F1D] text-white"
+                                          : "text-[#6C6259]"
+                                      }`}
+                                    >
+                                      {opt.short}
+                                    </button>
+                                  ))}
+                                </div>
+
+                                {item.status !== "want_to_read" && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedRatingKey(
+                                        isRatingOpen ? null : item.key
+                                      )
+                                    }
+                                    className={`h-8 px-2.5 rounded-xl text-xs font-bold inline-flex items-center gap-1 border transition-colors shrink-0 ${
+                                      item.rating !== null
+                                        ? "bg-[#D98A2B]/15 text-[#9A5D12] border-[#D98A2B]/30"
+                                        : "bg-[#FAF7F2] text-[#524942] border-[#DED3C3]"
+                                    }`}
+                                  >
+                                    <Star className="w-3.5 h-3.5 fill-current" />
+                                    {item.rating !== null
+                                      ? `${item.rating}/10`
+                                      : "דירוג 1–10"}
+                                  </button>
+                                )}
+                              </div>
+
+                              {isRatingOpen && item.status !== "want_to_read" && (
+                                <RatingPicker
+                                  compact
+                                  value={item.rating}
+                                  onChange={(val) => {
+                                    setSeriesItems((prev) =>
+                                      prev.map((x) =>
+                                        x.key === item.key
+                                          ? { ...x, rating: val }
+                                          : x
+                                      )
+                                    );
+                                    setExpandedRatingKey(null);
+                                  }}
+                                />
+                              )}
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -1573,7 +1586,9 @@ export function BookFormModal({
                 ) : (
                   <Check className="w-4 h-4" />
                 )}
-                {selectedSeriesCount > 0
+                {selectedSeriesCount === 1
+                  ? "הוספת ספר אחד לספרייה"
+                  : selectedSeriesCount > 1
                   ? `הוספת ${selectedSeriesCount} ספרים לספרייה`
                   : "יש לבחור ספרים מהסדרה להוספה"}
               </button>

@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import {
   AlertTriangle,
   BookOpen,
+  Check,
   ChevronDown,
   ChevronUp,
   ExternalLink,
@@ -24,7 +25,7 @@ import {
   buildGoodreadsUrl,
   buildLibbyDirectUrl,
   buildLibbySearchUrl,
-  normalizeHebrew,
+  normalizeSeriesName,
 } from "@/lib/book-urls";
 import type { Book, BookStatus } from "@/types/book";
 
@@ -32,9 +33,11 @@ interface LibraryTabProps {
   books: Book[];
   loading: boolean;
   loadError?: string | null;
+  libbyLibraryKey?: string;
   onRetryLoad?: () => void;
   onOpenAdd: () => void;
   onEditBook: (book: Book) => void;
+  onQuickStatusChange?: (book: Book, nextStatus: BookStatus) => Promise<void>;
   onFillSeriesCovers?: (books: Book[]) => Promise<void>;
   onGoToRecommend: () => void;
 }
@@ -71,9 +74,11 @@ export function LibraryTab({
   books,
   loading,
   loadError,
+  libbyLibraryKey = "telaviv",
   onRetryLoad,
   onOpenAdd,
   onEditBook,
+  onQuickStatusChange,
   onFillSeriesCovers,
   onGoToRecommend,
 }: LibraryTabProps) {
@@ -84,6 +89,7 @@ export function LibraryTab({
   const [groupSeries, setGroupSeries] = useState(true);
   const [expandedSeries, setExpandedSeries] = useState<Set<string>>(new Set());
   const [fillingSeriesKey, setFillingSeriesKey] = useState<string | null>(null);
+  const [updatingBookId, setUpdatingBookId] = useState<string | null>(null);
 
   const stats = useMemo(() => {
     const readBooks = books.filter((b) => b.status === "read");
@@ -147,7 +153,7 @@ export function LibraryTab({
     const fullSeriesMap = new Map<string, Book[]>();
     for (const b of books) {
       if (b.seriesName?.trim()) {
-        const key = normalizeHebrew(b.seriesName);
+        const key = normalizeSeriesName(b.seriesName);
         if (key) {
           const arr = fullSeriesMap.get(key) || [];
           arr.push(b);
@@ -159,7 +165,7 @@ export function LibraryTab({
     const seriesBuckets = new Map<string, Book[]>();
     for (const b of filteredBooks) {
       if (b.seriesName?.trim()) {
-        const key = normalizeHebrew(b.seriesName);
+        const key = normalizeSeriesName(b.seriesName);
         if (key) {
           const arr = seriesBuckets.get(key) || [];
           arr.push(b);
@@ -172,7 +178,7 @@ export function LibraryTab({
     const emittedSeries = new Set<string>();
 
     for (const b of filteredBooks) {
-      const key = b.seriesName?.trim() ? normalizeHebrew(b.seriesName) : "";
+      const key = b.seriesName?.trim() ? normalizeSeriesName(b.seriesName) : "";
       const bucket = key ? seriesBuckets.get(key) : undefined;
 
       if (bucket && bucket.length >= 2) {
@@ -240,10 +246,10 @@ export function LibraryTab({
 
   const renderSingleBookCard = (book: Book) => {
     const srcBadge = book.source ? SOURCE_LABELS[book.source] : null;
-    const evritUrl = `https://www.e-vrit.co.il/?search=${encodeURIComponent(book.title)}`;
+    const evritUrl = buildEvritSearchUrl(book.title, book.author);
     const libbyUrl = book.libbyId
-      ? `https://telaviv.overdrive.com/media/${encodeURIComponent(book.libbyId)}`
-      : `https://telaviv.overdrive.com/search?query=${encodeURIComponent(book.title)}`;
+      ? buildLibbyDirectUrl(book.libbyId, libbyLibraryKey)
+      : buildLibbySearchUrl(book.title, libbyLibraryKey);
     const goodreadsUrl = buildGoodreadsUrl(
       book.title,
       book.author,
@@ -267,10 +273,18 @@ export function LibraryTab({
         <div className="flex-1 min-w-0 flex flex-col justify-between">
           <div>
             {book.seriesName && (
-              <p className="text-[11px] font-semibold text-[#B85038] truncate mb-0.5">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSearchText(book.seriesName || "");
+                }}
+                className="text-[11px] font-semibold text-[#B85038] hover:underline truncate mb-0.5 max-w-full text-right block"
+                title={`סינון לפי סדרת ${book.seriesName}`}
+              >
                 {book.seriesName}
                 {book.seriesOrder ? ` · ספר ${book.seriesOrder}` : ""}
-              </p>
+              </button>
             )}
 
             <div className="flex items-start justify-between gap-2">
@@ -332,41 +346,83 @@ export function LibraryTab({
             </div>
 
             <div
-              className="flex items-center justify-end gap-1.5 pt-2 border-t border-[#F4EFE7] flex-wrap"
+              className="flex items-center justify-between gap-1.5 pt-2 border-t border-[#F4EFE7] flex-wrap"
               onClick={(e) => e.stopPropagation()}
             >
-              {book.status === "want_to_read" && (
-                <>
-                  <a
-                    href={evritUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="min-h-[32px] text-[11px] font-semibold text-[#2F4B8C] bg-[#2F4B8C]/10 px-2.5 py-1 rounded-lg inline-flex items-center gap-1"
-                  >
-                    עברית
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                  <a
-                    href={libbyUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="min-h-[32px] text-[11px] font-semibold text-[#285D4D] bg-[#285D4D]/10 px-2.5 py-1 rounded-lg inline-flex items-center gap-1"
-                  >
-                    ליבי
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                </>
-              )}
-              <a
-                href={goodreadsUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                title="צפייה ב-Goodreads"
-                className="min-h-[32px] text-[11px] font-semibold text-[#5B442A] bg-[#F4EFE7] hover:bg-[#EAE1D4] px-2.5 py-1 rounded-lg inline-flex items-center gap-1 transition-colors"
-              >
-                Goodreads
-                <ExternalLink className="w-3 h-3" />
-              </a>
+              <div>
+                {onQuickStatusChange &&
+                  (book.status === "want_to_read" || book.status === "reading") && (
+                    <button
+                      type="button"
+                      disabled={updatingBookId === book.id}
+                      onClick={async () => {
+                        setUpdatingBookId(book.id);
+                        try {
+                          await onQuickStatusChange(
+                            book,
+                            book.status === "want_to_read" ? "reading" : "read"
+                          );
+                        } finally {
+                          setUpdatingBookId(null);
+                        }
+                      }}
+                      className={`min-h-[32px] text-[11px] font-semibold px-2.5 py-1 rounded-lg inline-flex items-center gap-1 transition-colors disabled:opacity-60 ${
+                        book.status === "want_to_read"
+                          ? "bg-[#B85038]/12 hover:bg-[#B85038]/20 text-[#973D28]"
+                          : "bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200"
+                      }`}
+                    >
+                      {updatingBookId === book.id ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : book.status === "want_to_read" ? (
+                        <>
+                          <BookOpen className="w-3 h-3" />
+                          התחלתי לקרוא
+                        </>
+                      ) : (
+                        <>
+                          <Check className="w-3 h-3" />
+                          סיימתי
+                        </>
+                      )}
+                    </button>
+                  )}
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {book.status === "want_to_read" && (
+                  <>
+                    <a
+                      href={evritUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[32px] text-[11px] font-semibold text-[#2F4B8C] bg-[#2F4B8C]/10 px-2.5 py-1 rounded-lg inline-flex items-center gap-1"
+                    >
+                      עברית
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                    <a
+                      href={libbyUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[32px] text-[11px] font-semibold text-[#285D4D] bg-[#285D4D]/10 px-2.5 py-1 rounded-lg inline-flex items-center gap-1"
+                    >
+                      ליבי
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </>
+                )}
+                <a
+                  href={goodreadsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="צפייה ב-Goodreads"
+                  className="min-h-[32px] text-[11px] font-semibold text-[#5B442A] bg-[#F4EFE7] hover:bg-[#EAE1D4] px-2.5 py-1 rounded-lg inline-flex items-center gap-1 transition-colors"
+                >
+                  Goodreads
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
             </div>
           </div>
         </div>
@@ -739,8 +795,8 @@ export function LibraryTab({
                       );
                       const volEvritUrl = buildEvritSearchUrl(vol.title, vol.author);
                       const volLibbyUrl = vol.libbyId
-                        ? buildLibbyDirectUrl(vol.libbyId)
-                        : buildLibbySearchUrl(vol.title);
+                        ? buildLibbyDirectUrl(vol.libbyId, libbyLibraryKey)
+                        : buildLibbySearchUrl(vol.title, libbyLibraryKey);
                       return (
                         <div
                           key={vol.id}
@@ -763,30 +819,32 @@ export function LibraryTab({
                             <div className="flex items-center gap-1.5 text-[10px] text-[#6C6259] mt-0.5 flex-wrap">
                               <span>{STATUS_LABELS[vol.status]}</span>
                               {vol.pages && <span>· {vol.pages} עמ׳</span>}
-                              {vol.status === "want_to_read" && (
-                                <span
-                                  className="inline-flex items-center gap-1.5 mr-1"
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <a
-                                    href={volEvritUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="text-[#2F4B8C] font-semibold underline"
-                                  >
-                                    עברית
-                                  </a>
-                                  <a
-                                    href={volLibbyUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="text-[#285D4D] font-semibold underline"
-                                  >
-                                    ליבי
-                                  </a>
-                                </span>
-                              )}
                             </div>
+                            {vol.status === "want_to_read" && (
+                              <div
+                                className="flex items-center gap-1.5 mt-1.5"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <a
+                                  href={volEvritUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="min-h-[32px] text-[11px] font-semibold text-[#2F4B8C] bg-[#2F4B8C]/10 px-2.5 py-1 rounded-lg inline-flex items-center gap-1"
+                                >
+                                  עברית
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                                <a
+                                  href={volLibbyUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="min-h-[32px] text-[11px] font-semibold text-[#285D4D] bg-[#285D4D]/10 px-2.5 py-1 rounded-lg inline-flex items-center gap-1"
+                                >
+                                  ליבי
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              </div>
+                            )}
                           </div>
 
                           <div

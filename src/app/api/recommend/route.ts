@@ -136,6 +136,11 @@ export async function POST(request: NextRequest) {
         typeof body.customNote === "string"
           ? body.customNote.slice(0, 300)
           : "",
+      mode: body.mode === "tbr" ? "tbr" : "discover",
+      libbyLibraryKey:
+        typeof body.libbyLibraryKey === "string"
+          ? body.libbyLibraryKey.trim().slice(0, 40)
+          : null,
     });
 
     return NextResponse.json({ recommendations, modelUsed });

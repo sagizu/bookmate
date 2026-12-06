@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { unstable_cache } from "next/cache";
 import { GoogleGenAI, Type } from "@google/genai";
 import { verifyFirebaseIdToken } from "@/lib/auth-server";
 import {
@@ -24,6 +25,7 @@ const seriesCache = new Map<
   { data: SeriesSearchResponse; expiresAt: number }
 >();
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const CACHE_TTL_SEC = 24 * 60 * 60;
 
 async function mapWithConcurrency<T, R>(
   items: T[],
@@ -42,6 +44,239 @@ async function mapWithConcurrency<T, R>(
     Array.from({ length: Math.min(concurrency, items.length) }, () => run())
   );
   return results;
+}
+
+async function computeSeriesLookup(
+  q: string
+): Promise<SeriesSearchResponse | null> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) throw new Error("MISSING_GEMINI_API_KEY");
+
+  const ai = new GoogleGenAI({ apiKey });
+  const prompt = `המשתמש/ת חיפש/ה סדרת ספרים בעברית: "${q}".
+החזר את כל ספרי הסדרה המרכזיים שיצאו לאור בעברית, מסודרים בדיוק לפי סדר הקריאה (1, 2, 3...).
+השתמש בשמות הספרים הרשמיים בעברית כפי שיצאו בישראל (למשל בטרילוגיית החוק הראשון של ג'ו אברקרומבי: "הלהב עצמו" / "לפני שיתלו אותם" / "טיעון המלכים האחרון"; בסדרת עוזרת הבית של פרידה מקפדן: "עוזרת הבית", "הסוד של עוזרת הבית", "עוזרת הבית צופה").
+
+כללי פלט:
+- seriesName: שם הסדרה הרשמי בעברית
+- author: שם הסופר/ת בעברית
+- genre: בחר בדיוק אחד מתוך: ${BOOK_GENRES.join(" | ")}
+- originalLanguage: "he" / "en" / "other"
+- hasOfficialEnglishEdition: true רק אם הסדרה יצאה רשמית באנגלית (מקור אנגלי או תרגום אנגלי רשמי). לעולם אל תמציא תרגום מילולי!
+- books: מערך מסודר של עד 15 ספרים מרכזיים בסדרה:
+  - order: מספר הכרך (1, 2, 3...)
+  - title: שם הספר הרשמי בעברית
+  - pages: מספר עמודים משוער במהדורה העברית (שלם)
+  - englishTitle: השם הרשמי באנגלית (או "" אם hasOfficialEnglishEdition=false)
+  - englishAuthor: שם הסופר/ת באנגלית (או "" אם לא רלוונטי)`;
+
+  const { result: genRes } = await generateWithFallback(
+    ai,
+    (model) =>
+      ai.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          temperature: 0.1,
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              seriesName: { type: Type.STRING },
+              author: { type: Type.STRING },
+              genre: { type: Type.STRING },
+              originalLanguage: { type: Type.STRING },
+              hasOfficialEnglishEdition: { type: Type.BOOLEAN },
+              books: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    order: { type: Type.INTEGER },
+                    title: { type: Type.STRING },
+                    pages: { type: Type.INTEGER },
+                    englishTitle: { type: Type.STRING },
+                    englishAuthor: { type: Type.STRING },
+                  },
+                  required: [
+                    "order",
+                    "title",
+                    "pages",
+                    "englishTitle",
+                    "englishAuthor",
+                  ],
+                },
+              },
+            },
+            required: [
+              "seriesName",
+              "author",
+              "genre",
+              "originalLanguage",
+              "hasOfficialEnglishEdition",
+              "books",
+            ],
+          },
+        },
+      }),
+    ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite"],
+    13_000,
+    22_000
+  );
+
+  const rawText = (genRes.text || "{}").trim();
+  const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+  const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : "{}") as {
+    seriesName?: string;
+    author?: string;
+    genre?: string;
+    originalLanguage?: string;
+    hasOfficialEnglishEdition?: boolean;
+    books?: Array<{
+      order?: number;
+      title?: string;
+      pages?: number;
+      englishTitle?: string;
+      englishAuthor?: string;
+    }>;
+  };
+
+  const seriesName = parsed.seriesName?.trim().slice(0, 150) || q;
+  const author = parsed.author?.trim().slice(0, 200) || "";
+  const genre = mapGenreTextToCanonical(parsed.genre);
+  const isHebrewWithoutEnglish =
+    parsed.originalLanguage === "he" && !parsed.hasOfficialEnglishEdition;
+
+  const rawBooks = (parsed.books || [])
+    .filter((b) => Boolean(b?.title?.trim()))
+    .slice(0, 15)
+    .sort((a, b) => (a.order || 999) - (b.order || 999));
+
+  if (rawBooks.length === 0) return null;
+
+  // 1. Pooled Hebrew catalog lookup by BOTH seriesName AND author (in parallel):
+  //    Fixes series like "החוק הראשון" whose volume titles ("הלהב עצמו", "לפני שיתלו אותם")
+  //    don't contain the series name, while keeping Steimatzky to at most 2 requests (no burst ban!).
+  const shouldAlsoQueryAuthor =
+    Boolean(author) && normalizeHebrew(author) !== normalizeHebrew(seriesName);
+
+  const [seriesLibby, seriesStei, authorLibby, authorStei] = await Promise.all([
+    searchLibbyTelAviv(seriesName, 20),
+    searchSteimatzkyHebrew(seriesName, 16),
+    shouldAlsoQueryAuthor ? searchLibbyTelAviv(author, 20) : Promise.resolve([]),
+    shouldAlsoQueryAuthor
+      ? searchSteimatzkyHebrew(author, 16)
+      : Promise.resolve([]),
+  ]);
+
+  const pooledLibbyHits = [...seriesLibby, ...authorLibby];
+  const pooledSteiHits = [...seriesStei, ...authorStei];
+
+  // 2. Enrich ALL volumes in the series (up to 15) with concurrency 5:
+  //    Pooled Hebrew cover (Steimatzky/Libby) -> Apple Books high-res -> Open Library
+  const enrichedBooks: SeriesBookCandidate[] = await mapWithConcurrency(
+    rawBooks,
+    5,
+    async (b, idx) => {
+      const cleanTitle = b.title!.trim().slice(0, 250);
+      const order =
+        typeof b.order === "number" && b.order >= 1 && b.order <= 100
+          ? Math.round(b.order)
+          : idx + 1;
+      const pages =
+        typeof b.pages === "number" && b.pages >= 10 && b.pages <= 10000
+          ? Math.round(b.pages)
+          : null;
+      const englishTitle = isHebrewWithoutEnglish
+        ? null
+        : b.englishTitle?.trim().slice(0, 250) || null;
+      const englishAuthor =
+        englishTitle && b.englishAuthor?.trim()
+          ? b.englishAuthor.trim().slice(0, 200)
+          : null;
+
+      let coverUrl: string | null = null;
+      let libbyId: string | null = null;
+      let verifiedInHebrew = false;
+
+      const libbyMatch = pickBestCoverCandidate(
+        cleanTitle,
+        author,
+        pooledLibbyHits
+      );
+      if (libbyMatch) {
+        libbyId = libbyMatch.libbyId || null;
+        coverUrl = libbyMatch.coverUrl || null;
+        verifiedInHebrew = true;
+      }
+
+      const steiMatch = pickBestCoverCandidate(
+        cleanTitle,
+        author,
+        pooledSteiHits
+      );
+      if (steiMatch) {
+        verifiedInHebrew = true;
+        if (!coverUrl && steiMatch.coverUrl) {
+          coverUrl = steiMatch.coverUrl;
+        }
+      }
+
+      if (!coverUrl && englishTitle) {
+        try {
+          coverUrl = await findEnglishBookCover(englishTitle, englishAuthor);
+        } catch {
+          // Best-effort cover fallback
+        }
+      }
+
+      return {
+        order,
+        title: cleanTitle,
+        pages,
+        englishTitle,
+        englishAuthor,
+        coverUrl,
+        libbyId,
+        verifiedInHebrew:
+          pooledLibbyHits.length > 0 || pooledSteiHits.length > 0
+            ? verifiedInHebrew
+            : undefined,
+      };
+    }
+  );
+
+  return {
+    seriesName,
+    author,
+    genre,
+    books: enrichedBooks,
+  };
+}
+
+async function getCrossIsolateSeries(
+  cacheKey: string,
+  q: string
+): Promise<SeriesSearchResponse | null> {
+  try {
+    const cachedFn = unstable_cache(
+      async () => {
+        const res = await computeSeriesLookup(q);
+        if (!res) throw new Error("SERIES_NOT_FOUND");
+        return res;
+      },
+      ["book-series-v2", cacheKey],
+      { revalidate: CACHE_TTL_SEC }
+    );
+    return await cachedFn();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg === "SERIES_NOT_FOUND") return null;
+    if (msg.includes("incrementalCache")) {
+      return computeSeriesLookup(q);
+    }
+    throw err;
+  }
 }
 
 export async function GET(request: NextRequest) {
@@ -102,198 +337,13 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const ai = new GoogleGenAI({ apiKey });
-    const prompt = `המשתמש/ת חיפש/ה סדרת ספרים בעברית: "${q}".
-החזר את כל ספרי הסדרה המרכזיים שיצאו לאור בעברית, מסודרים בדיוק לפי סדר הקריאה (1, 2, 3...).
-השתמש בשמות הספרים הרשמיים בעברית כפי שיצאו בישראל (למשל בטרילוגיית החוק הראשון של ג'ו אברקרומבי: "הלהב עצמו" / "לפני שיתלו אותם" / "טיעון המלכים האחרון"; בסדרת עוזרת הבית של פרידה מקפדן: "עוזרת הבית", "הסוד של עוזרת הבית", "עוזרת הבית צופה").
-
-כללי פלט:
-- seriesName: שם הסדרה הרשמי בעברית
-- author: שם הסופר/ת בעברית
-- genre: בחר בדיוק אחד מתוך: ${BOOK_GENRES.join(" | ")}
-- originalLanguage: "he" / "en" / "other"
-- hasOfficialEnglishEdition: true רק אם הסדרה יצאה רשמית באנגלית (מקור אנגלי או תרגום אנגלי רשמי). לעולם אל תמציא תרגום מילולי!
-- books: מערך מסודר של עד 15 ספרים מרכזיים בסדרה:
-  - order: מספר הכרך (1, 2, 3...)
-  - title: שם הספר הרשמי בעברית
-  - pages: מספר עמודים משוער במהדורה העברית (שלם)
-  - englishTitle: השם הרשמי באנגלית (או "" אם hasOfficialEnglishEdition=false)
-  - englishAuthor: שם הסופר/ת באנגלית (או "" אם לא רלוונטי)`;
-
-    const { result: genRes } = await generateWithFallback(
-      ai,
-      (model) =>
-        ai.models.generateContent({
-          model,
-          contents: prompt,
-          config: {
-            temperature: 0.1,
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                seriesName: { type: Type.STRING },
-                author: { type: Type.STRING },
-                genre: { type: Type.STRING },
-                originalLanguage: { type: Type.STRING },
-                hasOfficialEnglishEdition: { type: Type.BOOLEAN },
-                books: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      order: { type: Type.INTEGER },
-                      title: { type: Type.STRING },
-                      pages: { type: Type.INTEGER },
-                      englishTitle: { type: Type.STRING },
-                      englishAuthor: { type: Type.STRING },
-                    },
-                    required: [
-                      "order",
-                      "title",
-                      "pages",
-                      "englishTitle",
-                      "englishAuthor",
-                    ],
-                  },
-                },
-              },
-              required: [
-                "seriesName",
-                "author",
-                "genre",
-                "originalLanguage",
-                "hasOfficialEnglishEdition",
-                "books",
-              ],
-            },
-          },
-        }),
-      ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite"],
-      14_000
-    );
-
-    const rawText = (genRes.text || "{}").trim();
-    const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-    const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : "{}") as {
-      seriesName?: string;
-      author?: string;
-      genre?: string;
-      originalLanguage?: string;
-      hasOfficialEnglishEdition?: boolean;
-      books?: Array<{
-        order?: number;
-        title?: string;
-        pages?: number;
-        englishTitle?: string;
-        englishAuthor?: string;
-      }>;
-    };
-
-    const seriesName = parsed.seriesName?.trim().slice(0, 150) || q;
-    const author = parsed.author?.trim().slice(0, 200) || "";
-    const genre = mapGenreTextToCanonical(parsed.genre);
-    const isHebrewWithoutEnglish =
-      parsed.originalLanguage === "he" && !parsed.hasOfficialEnglishEdition;
-
-    const rawBooks = (parsed.books || [])
-      .filter((b) => Boolean(b?.title?.trim()))
-      .slice(0, 15)
-      .sort((a, b) => (a.order || 999) - (b.order || 999));
-
-    if (rawBooks.length === 0) {
+    const responseData = await getCrossIsolateSeries(cacheKey, q);
+    if (!responseData) {
       return NextResponse.json(
         { error: "לא הצלחנו למצוא ספרים עבור הסדרה הזו. אפשר לנסות שם מדויק יותר." },
         { status: 404, headers: { "Cache-Control": "no-store" } }
       );
     }
-
-    // 1. Pooled single-request Hebrew catalog lookup (avoids Steimatzky burst anti-scraping!)
-    const [pooledLibbyHits, pooledSteiHits] = await Promise.all([
-      searchLibbyTelAviv(seriesName, 20),
-      searchSteimatzkyHebrew(seriesName, 16),
-    ]);
-
-    // 2. Enrich ALL volumes in the series (up to 15) with concurrency 5:
-    //    Pooled Hebrew cover (Steimatzky/Libby) -> Apple Books high-res -> Open Library
-    const enrichedBooks: SeriesBookCandidate[] = await mapWithConcurrency(
-      rawBooks,
-      5,
-      async (b, idx) => {
-        const cleanTitle = b.title!.trim().slice(0, 250);
-        const order =
-          typeof b.order === "number" && b.order >= 1 && b.order <= 100
-            ? Math.round(b.order)
-            : idx + 1;
-        const pages =
-          typeof b.pages === "number" && b.pages >= 10 && b.pages <= 10000
-            ? Math.round(b.pages)
-            : null;
-        const englishTitle = isHebrewWithoutEnglish
-          ? null
-          : b.englishTitle?.trim().slice(0, 250) || null;
-        const englishAuthor =
-          englishTitle && b.englishAuthor?.trim()
-            ? b.englishAuthor.trim().slice(0, 200)
-            : null;
-
-        let coverUrl: string | null = null;
-        let libbyId: string | null = null;
-        let verifiedInHebrew = false;
-
-        const libbyMatch = pickBestCoverCandidate(
-          cleanTitle,
-          author,
-          pooledLibbyHits
-        );
-        if (libbyMatch) {
-          libbyId = libbyMatch.libbyId || null;
-          coverUrl = libbyMatch.coverUrl || null;
-          verifiedInHebrew = true;
-        }
-
-        const steiMatch = pickBestCoverCandidate(
-          cleanTitle,
-          author,
-          pooledSteiHits
-        );
-        if (steiMatch) {
-          verifiedInHebrew = true;
-          if (!coverUrl && steiMatch.coverUrl) {
-            coverUrl = steiMatch.coverUrl;
-          }
-        }
-
-        if (!coverUrl && englishTitle) {
-          try {
-            coverUrl = await findEnglishBookCover(englishTitle, englishAuthor);
-          } catch {
-            // Best-effort cover fallback
-          }
-        }
-
-        return {
-          order,
-          title: cleanTitle,
-          pages,
-          englishTitle,
-          englishAuthor,
-          coverUrl,
-          libbyId,
-          verifiedInHebrew:
-            pooledLibbyHits.length > 0 || pooledSteiHits.length > 0
-              ? verifiedInHebrew
-              : undefined,
-        };
-      }
-    );
-
-    const responseData: SeriesSearchResponse = {
-      seriesName,
-      author,
-      genre,
-      books: enrichedBooks,
-    };
 
     if (seriesCache.size > 200) {
       const firstKey = seriesCache.keys().next().value;

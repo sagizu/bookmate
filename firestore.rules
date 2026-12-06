@@ -30,7 +30,9 @@ rules_version = '2';
 //   - photoURL: string | null (optional/nullable, <= 1500 chars, http(s) URL or empty)
 //   - isGuest: bool (optional) - guest indicator flag
 //   - isHousehold: bool (optional, legacy backwards-compatibility for existing merged docs)
-//   - updatedAt: timestamp (required) - last profile sync timestamp
+//   - annualGoal: int | null (optional/nullable, integer 1..365) - annual reading goal
+//   - libbyLibraryKey: string | null (optional/nullable, 1..40 chars, ^[a-z0-9-]+$) - Libby library key
+//   - updatedAt: timestamp (required, == request.time) - last profile sync timestamp
 //
 // ---------------------------------------------------------------
 // Collection: /users/{uid}/books/{bookId}
@@ -50,9 +52,9 @@ rules_version = '2';
 //   - englishTitle: string | null (optional/nullable, <= 250 chars) - English book title
 //   - englishAuthor: string | null (optional/nullable, <= 200 chars) - English book author
 //   - seriesName: string | null (optional/nullable, <= 150 chars) - book series name
-//   - seriesOrder: int | null (optional/nullable, integer 1..100) - book number within the series
-//   - createdAt: timestamp (required, immutable on update)
-//   - updatedAt: timestamp (required)
+//   - seriesOrder: int | null (optional/nullable, integer 1..100; requires non-empty seriesName when non-null) - book number within the series
+//   - createdAt: timestamp (required, == request.time on create, immutable on update)
+//   - updatedAt: timestamp (required, == request.time)
 //
 // ---------------------------------------------------------------
 // Collection: /users/{uid}/dismissedRecommendations/{recId}
@@ -60,7 +62,7 @@ rules_version = '2';
 // Fields:
 //   - title: string (required, 1..250 chars)
 //   - author: string (required, 0..200 chars)
-//   - createdAt: timestamp (required)
+//   - createdAt: timestamp (required, == request.time on create)
 //
 // ===============================================================
 
@@ -160,12 +162,20 @@ service cloud.firestore {
 
     function isValidUser(data) {
       return hasOnlyAllowedFields([
-               'displayName', 'email', 'photoURL', 'isGuest', 'isHousehold', 'updatedAt'
+               'displayName', 'email', 'photoURL', 'isGuest', 'isHousehold',
+               'annualGoal', 'libbyLibraryKey', 'updatedAt'
              ]) &&
              hasRequiredFields(['displayName', 'updatedAt']) &&
              isStringInRange(data.displayName, 1, 100) &&
              (!('isGuest' in data) || data.isGuest is bool) &&
              (!('isHousehold' in data) || data.isHousehold is bool) &&
+             (!('annualGoal' in data) ||
+              data.annualGoal == null ||
+              (data.annualGoal is int && data.annualGoal >= 1 && data.annualGoal <= 365)) &&
+             (!('libbyLibraryKey' in data) ||
+              data.libbyLibraryKey == null ||
+              (isStringInRange(data.libbyLibraryKey, 1, 40) &&
+               data.libbyLibraryKey.matches('^[a-z0-9-]+$'))) &&
              isValidUserEmailField(data) &&
              isValidOptionalNullableUrl(data, 'photoURL', 1500) &&
              data.updatedAt is timestamp;
@@ -203,7 +213,12 @@ service cloud.firestore {
              isValidOptionalNullableString(data, 'seriesName', 150) &&
              (!('seriesOrder' in data) ||
               data.seriesOrder == null ||
-              (data.seriesOrder is int && data.seriesOrder >= 1 && data.seriesOrder <= 100)) &&
+              (data.seriesOrder is int &&
+               data.seriesOrder >= 1 &&
+               data.seriesOrder <= 100 &&
+               ('seriesName' in data) &&
+               data.seriesName is string &&
+               data.seriesName.size() > 0)) &&
              data.createdAt is timestamp &&
              data.updatedAt is timestamp;
     }
@@ -228,20 +243,25 @@ service cloud.firestore {
       allow get: if isSelf(uid);
       allow list: if false;
       allow create: if isSelf(uid) &&
-                       isValidUser(request.resource.data);
+                       isValidUser(request.resource.data) &&
+                       request.resource.data.updatedAt == request.time;
       allow update: if isSelf(uid) &&
-                       isValidUser(request.resource.data);
+                       isValidUser(request.resource.data) &&
+                       request.resource.data.updatedAt == request.time;
       allow delete: if false;
 
       // Personal book library (strictly private to self):
       match /books/{bookId} {
         allow read: if isSelf(uid);
         allow create: if isSelf(uid) &&
-                         isValidBook(request.resource.data);
+                         isValidBook(request.resource.data) &&
+                         request.resource.data.createdAt == request.time &&
+                         request.resource.data.updatedAt == request.time;
         allow update: if isSelf(uid) &&
                          isValidBook(request.resource.data) &&
                          areImmutableFieldsUnchanged(['createdAt']) &&
-                         request.resource.data.createdAt == resource.data.createdAt;
+                         request.resource.data.createdAt == resource.data.createdAt &&
+                         request.resource.data.updatedAt == request.time;
         allow delete: if isSelf(uid);
       }
 
@@ -249,7 +269,8 @@ service cloud.firestore {
       match /dismissedRecommendations/{recId} {
         allow read: if isSelf(uid);
         allow create: if isSelf(uid) &&
-                         isValidDismissedRecommendation(request.resource.data);
+                         isValidDismissedRecommendation(request.resource.data) &&
+                         request.resource.data.createdAt == request.time;
         allow update: if false;
         allow delete: if isSelf(uid);
       }

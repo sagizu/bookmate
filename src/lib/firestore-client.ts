@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   limit,
   onSnapshot,
   orderBy,
@@ -160,6 +161,54 @@ export async function upsertUserProfile(profile: {
     },
     { merge: true }
   );
+}
+
+export interface UserPreferences {
+  annualGoal: number | null;
+  libbyLibraryKey: string | null;
+}
+
+export async function fetchUserPreferences(uid: string): Promise<UserPreferences> {
+  try {
+    const snap = await getDoc(doc(db, "users", uid));
+    if (!snap.exists()) return { annualGoal: null, libbyLibraryKey: null };
+    const data = snap.data();
+    const goal =
+      typeof data.annualGoal === "number" &&
+      data.annualGoal >= 1 &&
+      data.annualGoal <= 365
+        ? Math.round(data.annualGoal)
+        : null;
+    const libbyKey =
+      typeof data.libbyLibraryKey === "string" &&
+      /^[a-z0-9-]{1,40}$/.test(data.libbyLibraryKey)
+        ? data.libbyLibraryKey
+        : null;
+    return { annualGoal: goal, libbyLibraryKey: libbyKey };
+  } catch {
+    return { annualGoal: null, libbyLibraryKey: null };
+  }
+}
+
+export async function saveUserPreferences(
+  uid: string,
+  prefs: Partial<UserPreferences>
+): Promise<void> {
+  const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+  if ("annualGoal" in prefs) {
+    payload.annualGoal =
+      typeof prefs.annualGoal === "number" &&
+      prefs.annualGoal >= 1 &&
+      prefs.annualGoal <= 365
+        ? Math.round(prefs.annualGoal)
+        : null;
+  }
+  if ("libbyLibraryKey" in prefs) {
+    const cleaned = prefs.libbyLibraryKey?.trim().toLowerCase() || null;
+    payload.libbyLibraryKey =
+      cleaned && /^[a-z0-9-]{1,40}$/.test(cleaned) ? cleaned : null;
+  }
+  await updateDoc(doc(db, "users", uid), payload);
 }
 
 export function subscribeUserBooks(

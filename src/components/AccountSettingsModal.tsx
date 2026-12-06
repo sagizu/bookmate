@@ -4,37 +4,53 @@ import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CloudCheck,
+  Library,
   LogIn,
   LogOut,
   Share2,
   Smartphone,
+  Upload,
   X,
 } from "lucide-react";
+import { sanitizeLibbyLibraryKey } from "@/lib/book-urls";
 
-interface FamilySettingsModalProps {
+interface AccountSettingsModalProps {
   open: boolean;
   userEmail: string | null;
   userName: string;
   isGuest: boolean;
   bookCount: number;
+  libbyLibraryKey: string;
+  onChangeLibbyLibraryKey: (key: string) => Promise<void>;
+  onOpenImport: () => void;
   onClose: () => void;
   onSignOut: () => Promise<void>;
   onUpgradeToGoogle: () => Promise<void>;
   onShareApp: () => Promise<void>;
 }
 
-export function FamilySettingsModal({
+const LIBBY_PRESETS = [
+  { key: "telaviv", label: "הספרייה הדיגיטלית הישראלית (ברירת מחדל)" },
+  { key: "haifa", label: "אוניברסיטת חיפה (haifa)" },
+];
+
+export function AccountSettingsModal({
   open,
   userEmail,
   userName,
   isGuest,
   bookCount,
+  libbyLibraryKey,
+  onChangeLibbyLibraryKey,
+  onOpenImport,
   onClose,
   onSignOut,
   onUpgradeToGoogle,
   onShareApp,
-}: FamilySettingsModalProps) {
+}: AccountSettingsModalProps) {
   const [confirmGuestSignOut, setConfirmGuestSignOut] = useState(false);
+  const [customLibbyDraft, setCustomLibbyDraft] = useState("");
+  const [savingLibby, setSavingLibby] = useState(false);
 
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -44,6 +60,9 @@ export function FamilySettingsModal({
       setConfirmGuestSignOut(false);
       return;
     }
+    const isPreset = LIBBY_PRESETS.some((p) => p.key === libbyLibraryKey);
+    setCustomLibbyDraft(isPreset ? "" : libbyLibraryKey);
+
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const onKeyDown = (e: KeyboardEvent) => {
@@ -54,7 +73,7 @@ export function FamilySettingsModal({
       document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [open]);
+  }, [open, libbyLibraryKey]);
 
   if (!open) return null;
 
@@ -65,6 +84,16 @@ export function FamilySettingsModal({
     }
     setConfirmGuestSignOut(false);
     void onSignOut();
+  };
+
+  const handleApplyLibbyKey = async (nextKey: string) => {
+    const safe = sanitizeLibbyLibraryKey(nextKey);
+    setSavingLibby(true);
+    try {
+      await onChangeLibbyLibraryKey(safe);
+    } finally {
+      setSavingLibby(false);
+    }
   };
 
   return (
@@ -176,6 +205,80 @@ export function FamilySettingsModal({
             )}
           </div>
 
+          {/* Goodreads / List Import */}
+          <div className="bg-white rounded-2xl p-4 border border-[#EAE1D4] flex items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-[#231F1D]">
+                ייבוא ספרים לספרייה
+              </h3>
+              <p className="text-xs text-[#6C6259] mt-0.5">
+                ייבוא קובץ CSV מ-Goodreads או הדבקת רשימת ספרים בבת אחת.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenImport();
+              }}
+              className="px-3.5 py-2.5 rounded-xl bg-[#FAF7F2] hover:bg-[#EFE7DA] border border-[#DED3C3] text-[#231F1D] text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+            >
+              <Upload className="w-3.5 h-3.5 text-[#B85038]" />
+              ייבוא
+            </button>
+          </div>
+
+          {/* Libby Library Setting */}
+          <div className="bg-white rounded-2xl p-4 border border-[#EAE1D4] space-y-2.5">
+            <div className="flex items-center gap-2">
+              <Library className="w-4 h-4 text-[#285D4D]" />
+              <h3 className="text-sm font-bold text-[#231F1D]">
+                ספריית ליבי (OverDrive)
+              </h3>
+            </div>
+            <p className="text-[11px] text-[#6C6259] leading-relaxed">
+              הספרייה הדיגיטלית הישראלית משותפת לרוב הספריות העירוניות בארץ (תל אביב, ירושלים, רעננה, מודיעין ועוד).
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {LIBBY_PRESETS.map((preset) => {
+                const active = libbyLibraryKey === preset.key;
+                return (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    disabled={savingLibby}
+                    onClick={() => void handleApplyLibbyKey(preset.key)}
+                    className={`text-[11px] font-semibold px-3 py-1.5 rounded-xl border transition-colors ${
+                      active
+                        ? "bg-[#285D4D] text-white border-[#285D4D]"
+                        : "bg-[#FAF7F2] text-[#524942] border-[#DED3C3]"
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex items-center gap-2 pt-0.5">
+              <input
+                type="text"
+                dir="ltr"
+                value={customLibbyDraft}
+                onChange={(e) => setCustomLibbyDraft(e.target.value)}
+                placeholder="מזהה OverDrive אחר (למשל nypl)"
+                className="flex-1 h-9 px-3 rounded-xl bg-[#FAF7F2] border border-[#DED3C3] text-[16px] sm:text-xs outline-none"
+              />
+              <button
+                type="button"
+                disabled={savingLibby || !customLibbyDraft.trim()}
+                onClick={() => void handleApplyLibbyKey(customLibbyDraft)}
+                className="h-9 px-3 rounded-xl bg-[#231F1D] text-white text-xs font-semibold disabled:opacity-40 shrink-0"
+              >
+                שמירה
+              </button>
+            </div>
+          </div>
+
           {/* Share App with Friends */}
           <div className="bg-white rounded-2xl p-4 border border-[#EAE1D4] flex items-center justify-between gap-3">
             <div>
@@ -183,7 +286,7 @@ export function FamilySettingsModal({
                 שיתוף BookMate עם חברים
               </h3>
               <p className="text-xs text-[#6C6259] mt-0.5">
-                ספרייה פרטית נפרדת לכל משתמש/ת (ללא התחברות או עם Google).
+                ספרייה פרטית נפרדת לכל חשבון (עם Google או במצב אורח).
               </p>
             </div>
             <button

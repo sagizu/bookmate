@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import {
   linkWithPopup,
   onAuthStateChanged,
@@ -13,6 +14,7 @@ import {
 import {
   BarChart3,
   BookOpen,
+  CloudUpload,
   Library,
   Loader2,
   Plus,
@@ -20,19 +22,18 @@ import {
   Share2,
   Sparkles,
   UserRound,
+  X,
 } from "lucide-react";
-import { BookFormModal } from "@/components/BookFormModal";
-import { FamilySettingsModal } from "@/components/FamilySettingsModal";
 import { LibraryTab } from "@/components/LibraryTab";
-import { RecommendationsTab } from "@/components/RecommendationsTab";
-import { StatsTab } from "@/components/StatsTab";
 import { auth, googleProvider } from "@/lib/firebase";
 import {
   createBook,
   createBooksBatch,
   deleteBook,
   dismissRecommendation,
+  fetchUserPreferences,
   patchBook,
+  saveUserPreferences,
   subscribeDismissedRecommendations,
   subscribeUserBooks,
   updateBook,
@@ -41,9 +42,52 @@ import {
 } from "@/lib/firestore-client";
 import type {
   Book,
+  BookStatus,
   DismissedRecommendation,
   RecommendationItem,
 } from "@/types/book";
+
+const BookFormModal = dynamic(
+  () => import("@/components/BookFormModal").then((m) => m.BookFormModal),
+  { ssr: false }
+);
+const AccountSettingsModal = dynamic(
+  () =>
+    import("@/components/AccountSettingsModal").then(
+      (m) => m.AccountSettingsModal
+    ),
+  { ssr: false }
+);
+const ImportBooksModal = dynamic(
+  () =>
+    import("@/components/ImportBooksModal").then((m) => m.ImportBooksModal),
+  { ssr: false }
+);
+const RecommendationsTab = dynamic(
+  () =>
+    import("@/components/RecommendationsTab").then(
+      (m) => m.RecommendationsTab
+    ),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="py-16 flex justify-center">
+        <Loader2 className="w-6 h-6 text-[#B85038] animate-spin" />
+      </div>
+    ),
+  }
+);
+const StatsTab = dynamic(
+  () => import("@/components/StatsTab").then((m) => m.StatsTab),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="py-16 flex justify-center">
+        <Loader2 className="w-6 h-6 text-[#B85038] animate-spin" />
+      </div>
+    ),
+  }
+);
 
 type ActiveTab = "library" | "recommend" | "stats";
 
@@ -64,6 +108,10 @@ export function BookMateApp() {
   const [formOpen, setFormOpen] = useState(false);
   const [editingBook, setEditingBook] = useState<Book | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [cloudAnnualGoal, setCloudAnnualGoal] = useState<number | null>(null);
+  const [libbyLibraryKey, setLibbyLibraryKey] = useState<string>("telaviv");
+  const [guestNudgeDismissed, setGuestNudgeDismissed] = useState(false);
   const [authVersion, setAuthVersion] = useState(0);
   const [pendingGoogleSwitch, setPendingGoogleSwitch] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -97,6 +145,9 @@ export function BookMateApp() {
             photoURL: guest ? null : nextUser.photoURL,
             isGuest: guest,
           });
+          const prefs = await fetchUserPreferences(nextUser.uid);
+          setCloudAnnualGoal(prefs.annualGoal);
+          setLibbyLibraryKey(prefs.libbyLibraryKey || "telaviv");
         } catch (err) {
           console.error("Profile sync warning:", err);
         }
@@ -104,8 +155,11 @@ export function BookMateApp() {
         setMyBooks([]);
         setBooksLoadError(null);
         setDismissed([]);
+        setCloudAnnualGoal(null);
+        setLibbyLibraryKey("telaviv");
         setFormOpen(false);
         setEditingBook(null);
+        setImportOpen(false);
       }
       setAuthLoading(false);
     });
@@ -239,10 +293,73 @@ export function BookMateApp() {
 
   const handleCloseForm = useCallback(() => setFormOpen(false), []);
   const handleCloseSettings = useCallback(() => setSettingsOpen(false), []);
+  const handleCloseImport = useCallback(() => setImportOpen(false), []);
   const getIdToken = useCallback(
     () => (user ? user.getIdToken() : Promise.resolve("")),
     [user, authVersion]
   );
+
+  const handleTabSelect = (tab: ActiveTab) => {
+    if (activeTab === tab) {
+      if (typeof window !== "undefined") {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+      return;
+    }
+    setActiveTab(tab);
+  };
+
+  const handleSaveAnnualGoal = async (goal: number) => {
+    setCloudAnnualGoal(goal);
+    if (!user) return;
+    try {
+      await saveUserPreferences(user.uid, { annualGoal: goal });
+    } catch {
+      // Local fallback already saved in StatsTab
+    }
+  };
+
+  const handleChangeLibbyLibraryKey = async (key: string) => {
+    setLibbyLibraryKey(key);
+    if (!user) return;
+    try {
+      await saveUserPreferences(user.uid, { libbyLibraryKey: key });
+      showToast("הגדרת ספריית ליבי עודכנה!");
+    } catch {
+      showToast("לא הצלחנו לשמור את ההגדרה בענן כרגע.");
+    }
+  };
+
+  const handleImportBooks = async (items: BookWriteInput[]) => {
+    if (!user || items.length === 0) return;
+    const count = await createBooksBatch(user.uid, items);
+    showToast(
+      count === 1
+        ? "יובא ספר אחד לספרייה!"
+        : `יובאו ${count} ספרים לספרייה!`
+    );
+  };
+
+  const handleQuickStatusChange = async (
+    book: Book,
+    nextStatus: BookStatus
+  ) => {
+    if (!user) return;
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
+      2,
+      "0"
+    )}-${String(now.getDate()).padStart(2, "0")}`;
+    await patchBook(user.uid, book.id, {
+      status: nextStatus,
+      ...(nextStatus === "read" && !book.finishedAt ? { finishedAt: today } : {}),
+    });
+    showToast(
+      nextStatus === "reading"
+        ? `"${book.title}" הועבר לקריאה עכשיו!`
+        : `"${book.title}" סומן כנקרא! לחיצה עליו תאפשר לדרג.`
+    );
+  };
 
   const handleShareApp = async () => {
     const shareUrl =
@@ -405,7 +522,7 @@ export function BookMateApp() {
             </h1>
             <p className="text-sm text-[#6C6259] leading-relaxed">
               הספרייה האישית שלכם עם ציונים והמלצות AI מדויקות לספרים ב&ldquo;עברית&rdquo;
-              וב&ldquo;ליבי&rdquo; (בית אריאלה).
+              וב&ldquo;ליבי&rdquo; (הספרייה הדיגיטלית).
             </p>
           </div>
 
@@ -519,12 +636,42 @@ export function BookMateApp() {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 px-4 pt-4 pb-28">
+      <main className="flex-1 px-4 pt-4 pb-28 space-y-3">
+        {/* Gentle dismissible Guest Cloud-Backup Nudge at 3+ books */}
+        {isGuest && myBooks.length >= 3 && !guestNudgeDismissed && (
+          <div className="bg-amber-50/90 border border-amber-200 rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <CloudUpload className="w-4 h-4 text-amber-700 shrink-0" />
+              <p className="text-[11px] text-amber-950 leading-snug">
+                יש לך כבר {myBooks.length} ספרים במצב אורח — חיבור ל-Google יגבה אותם בענן ויסנכרן בין מכשירים.
+              </p>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={handleUpgradeGuestToGoogle}
+                className="h-8 px-2.5 rounded-xl bg-[#231F1D] text-white text-[11px] font-semibold"
+              >
+                גיבוי ב-Google
+              </button>
+              <button
+                type="button"
+                aria-label="סגירת הודעה"
+                onClick={() => setGuestNudgeDismissed(true)}
+                className="p-1.5 text-amber-700 hover:text-amber-950"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {activeTab === "library" ? (
           <LibraryTab
             books={myBooks}
             loading={myBooksLoading}
             loadError={booksLoadError}
+            libbyLibraryKey={libbyLibraryKey}
             onRetryLoad={() => setReloadTick((t) => t + 1)}
             onOpenAdd={() => {
               setEditingBook(null);
@@ -534,6 +681,7 @@ export function BookMateApp() {
               setEditingBook(book);
               setFormOpen(true);
             }}
+            onQuickStatusChange={handleQuickStatusChange}
             onFillSeriesCovers={handleFillSeriesCovers}
             onGoToRecommend={() => setActiveTab("recommend")}
           />
@@ -541,8 +689,12 @@ export function BookMateApp() {
           <RecommendationsTab
             books={myBooks}
             dismissed={dismissed}
+            libbyLibraryKey={libbyLibraryKey}
             getIdToken={getIdToken}
             onSaveWantToRead={handleSaveRecommendation}
+            onStartReadingBook={(book) =>
+              handleQuickStatusChange(book, "reading")
+            }
             onDismissItem={handleDismissRecommendation}
           />
         ) : (
@@ -552,6 +704,8 @@ export function BookMateApp() {
               isGuest ? "" : user.displayName || user.email || ""
             }
             isGuest={isGuest}
+            cloudAnnualGoal={cloudAnnualGoal}
+            onSaveAnnualGoal={handleSaveAnnualGoal}
             onEditBook={(book) => {
               setEditingBook(book);
               setFormOpen(true);
@@ -566,14 +720,18 @@ export function BookMateApp() {
       </main>
 
       {/* Bottom Navigation Bar */}
-      <nav className="fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#EAE1D4] safe-bottom">
+      <nav
+        aria-label="ניווט ראשי"
+        className="fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#EAE1D4] safe-bottom"
+      >
         <div className="max-w-2xl mx-auto px-3 pt-2 pb-1 grid grid-cols-4 items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setActiveTab("library")}
+            aria-current={activeTab === "library" ? "page" : undefined}
+            onClick={() => handleTabSelect("library")}
             className={`flex flex-col items-center justify-center py-1.5 rounded-2xl transition-colors ${
               activeTab === "library"
-                ? "text-[#B85038] font-bold"
+                ? "text-[#B85038] bg-[#B85038]/10 font-bold"
                 : "text-[#6C6259] hover:text-[#231F1D]"
             }`}
           >
@@ -596,10 +754,11 @@ export function BookMateApp() {
 
           <button
             type="button"
-            onClick={() => setActiveTab("recommend")}
+            aria-current={activeTab === "recommend" ? "page" : undefined}
+            onClick={() => handleTabSelect("recommend")}
             className={`flex flex-col items-center justify-center py-1.5 rounded-2xl transition-colors ${
               activeTab === "recommend"
-                ? "text-[#B85038] font-bold"
+                ? "text-[#B85038] bg-[#B85038]/10 font-bold"
                 : "text-[#6C6259] hover:text-[#231F1D]"
             }`}
           >
@@ -609,10 +768,11 @@ export function BookMateApp() {
 
           <button
             type="button"
-            onClick={() => setActiveTab("stats")}
+            aria-current={activeTab === "stats" ? "page" : undefined}
+            onClick={() => handleTabSelect("stats")}
             className={`flex flex-col items-center justify-center py-1.5 rounded-2xl transition-colors ${
               activeTab === "stats"
-                ? "text-[#B85038] font-bold"
+                ? "text-[#B85038] bg-[#B85038]/10 font-bold"
                 : "text-[#6C6259] hover:text-[#231F1D]"
             }`}
           >
@@ -622,29 +782,45 @@ export function BookMateApp() {
         </div>
       </nav>
 
-      {/* Modals */}
-      <BookFormModal
-        open={formOpen}
-        editingBook={editingBook}
-        existingBooks={myBooks}
-        getIdToken={getIdToken}
-        onClose={handleCloseForm}
-        onSave={handleSaveBook}
-        onSaveSeries={handleSaveSeries}
-        onDelete={handleDeleteBook}
-      />
+      {/* Modals (lazy-loaded & mounted only when opened) */}
+      {formOpen && (
+        <BookFormModal
+          open={formOpen}
+          editingBook={editingBook}
+          existingBooks={myBooks}
+          getIdToken={getIdToken}
+          onClose={handleCloseForm}
+          onSave={handleSaveBook}
+          onSaveSeries={handleSaveSeries}
+          onDelete={handleDeleteBook}
+        />
+      )}
 
-      <FamilySettingsModal
-        open={settingsOpen}
-        userEmail={user.email}
-        userName={user.displayName || user.email || "מצב אורח"}
-        isGuest={isGuest}
-        bookCount={myBooks.length}
-        onClose={handleCloseSettings}
-        onSignOut={handleSignOut}
-        onUpgradeToGoogle={handleUpgradeGuestToGoogle}
-        onShareApp={handleShareApp}
-      />
+      {settingsOpen && (
+        <AccountSettingsModal
+          open={settingsOpen}
+          userEmail={user.email}
+          userName={user.displayName || user.email || "מצב אורח"}
+          isGuest={isGuest}
+          bookCount={myBooks.length}
+          libbyLibraryKey={libbyLibraryKey}
+          onChangeLibbyLibraryKey={handleChangeLibbyLibraryKey}
+          onOpenImport={() => setImportOpen(true)}
+          onClose={handleCloseSettings}
+          onSignOut={handleSignOut}
+          onUpgradeToGoogle={handleUpgradeGuestToGoogle}
+          onShareApp={handleShareApp}
+        />
+      )}
+
+      {importOpen && (
+        <ImportBooksModal
+          open={importOpen}
+          existingBooks={myBooks}
+          onClose={handleCloseImport}
+          onImportBooks={handleImportBooks}
+        />
+      )}
 
       {/* Confirmation when linking Guest to an ALREADY-EXISTING Google account */}
       {pendingGoogleSwitch && (

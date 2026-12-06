@@ -5,6 +5,7 @@ import {
   buildLibbySearchUrl,
   normalizeHebrew,
   parseNumberedHebrewTitle,
+  sanitizeLibbyLibraryKey,
 } from "@/lib/book-urls";
 import {
   BOOK_GENRES,
@@ -24,8 +25,10 @@ export {
 const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-const LIBBY_LIBRARY_KEY = "telaviv";
-const OVERDRIVE_THUNDER_BASE = `https://thunder.api.overdrive.com/v2/libraries/${LIBBY_LIBRARY_KEY}/media`;
+function getOverdriveThunderBase(libraryKey?: string | null): string {
+  const key = sanitizeLibbyLibraryKey(libraryKey);
+  return `https://thunder.api.overdrive.com/v2/libraries/${key}/media`;
+}
 
 interface OverdriveItem {
   id: string;
@@ -383,7 +386,7 @@ export async function searchSteimatzkyHebrew(
         "Accept-Language": "he-IL,he;q=0.9",
       },
       redirect: "manual",
-      signal: AbortSignal.timeout(4500),
+      signal: AbortSignal.timeout(3500),
       next: { revalidate: 600 },
     });
     // Bail out immediately on non-Steimatzky or abuse redirects (SSRF + anti-burst guard)
@@ -437,7 +440,7 @@ export async function searchSimaniaHebrew(
         "User-Agent": USER_AGENT,
         "Accept-Language": "he-IL,he;q=0.9",
       },
-      signal: AbortSignal.timeout(4000),
+      signal: AbortSignal.timeout(3200),
       next: { revalidate: 600 },
     });
     if (!res.ok) return [];
@@ -449,14 +452,15 @@ export async function searchSimaniaHebrew(
 }
 
 /**
- * Search Tel Aviv (Beit Ariela) Libby / OverDrive public catalog
+ * Search Israel Digital ("telaviv") or a custom OverDrive/Libby public catalog
  */
 export async function searchLibbyTelAviv(
   query: string,
-  perPage = 8
+  perPage = 8,
+  libraryKey?: string | null
 ): Promise<SearchBookResult[]> {
   try {
-    const url = `${OVERDRIVE_THUNDER_BASE}?query=${encodeURIComponent(query)}&perPage=${perPage}`;
+    const url = `${getOverdriveThunderBase(libraryKey)}?query=${encodeURIComponent(query)}&perPage=${perPage}`;
     const res = await fetch(url, {
       headers: {
         "User-Agent": USER_AGENT,
@@ -612,13 +616,15 @@ function scoreAuthorCompatibility(
 }
 
 /**
- * Verify if a specific Hebrew book exists in Tel Aviv (Beit Ariela) Libby catalog
+ * Verify if a specific Hebrew book exists in Israel Digital (or custom) Libby catalog
  */
 export async function verifyLibbyBook(
   title: string,
-  author: string
+  author: string,
+  libraryKey?: string | null
 ): Promise<LibbyAvailability> {
-  const searchUrl = buildLibbySearchUrl(title);
+  const safeKey = sanitizeLibbyLibraryKey(libraryKey);
+  const searchUrl = buildLibbySearchUrl(title, safeKey);
   const empty: LibbyAvailability = {
     found: false,
     isAvailable: false,
@@ -635,7 +641,7 @@ export async function verifyLibbyBook(
 
   try {
     const query = title.trim();
-    const url = `${OVERDRIVE_THUNDER_BASE}?query=${encodeURIComponent(query)}&perPage=8`;
+    const url = `${getOverdriveThunderBase(safeKey)}?query=${encodeURIComponent(query)}&perPage=8`;
     const res = await fetch(url, {
       headers: {
         "User-Agent": USER_AGENT,
@@ -734,7 +740,7 @@ export async function verifyLibbyBook(
         match.covers?.cover300Wide?.href ||
         match.covers?.cover150Wide?.href ||
         null,
-      directUrl: buildLibbyDirectUrl(match.id),
+      directUrl: buildLibbyDirectUrl(match.id, safeKey),
       searchUrl,
     };
   } catch {

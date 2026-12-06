@@ -10,11 +10,14 @@ import {
 } from "@/lib/catalogs";
 import {
   isBookAlreadyInLibrary,
+  normalizeSeriesName,
   parseNumberedHebrewTitle,
+  sanitizeLibbyLibraryKey,
 } from "@/lib/book-urls";
 import {
   BOOK_GENRES,
   type EvritAvailability,
+  type RecommendMode,
   type RecommendationItem,
 } from "@/types/book";
 
@@ -38,6 +41,8 @@ export interface RecommendRequestInput {
   moodLabel: string;
   moodPromptHint: string;
   customNote?: string;
+  mode?: RecommendMode;
+  libbyLibraryKey?: string | null;
 }
 
 interface RawCandidate {
@@ -49,6 +54,8 @@ interface RawCandidate {
   englishAuthor?: string;
   seriesName?: string;
   seriesOrder?: number;
+  estimatedPages?: number;
+  vibeTags?: string[];
   genre: string;
   shortSynopsis: string;
   reason: string;
@@ -93,14 +100,28 @@ export async function generateWithFallback<T>(
   ai: GoogleGenAI,
   runner: (model: string) => Promise<T>,
   customOrder?: string[],
-  timeoutMs = 20_000
+  timeoutMs = 20_000,
+  totalBudgetMs?: number
 ): Promise<{ result: T; modelUsed: string }> {
   const models = getModelCandidates(customOrder);
+  const deadline =
+    typeof totalBudgetMs === "number" && totalBudgetMs > 0
+      ? Date.now() + totalBudgetMs
+      : null;
   let lastError: unknown = null;
 
   for (const model of models) {
+    let attemptTimeout = timeoutMs;
+    if (deadline !== null) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0 || (lastError !== null && remaining < 1_000)) {
+        break;
+      }
+      attemptTimeout = Math.min(timeoutMs, remaining);
+    }
+
     try {
-      const result = await withAttemptTimeout(runner(model), timeoutMs);
+      const result = await withAttemptTimeout(runner(model), attemptTimeout);
       return { result, modelUsed: model };
     } catch (err) {
       lastError = err;
@@ -203,7 +224,7 @@ export function buildSeriesContext(books: LibraryBookInput[]): SeriesContextSumm
 
   for (const b of books) {
     if (!b.seriesName?.trim()) continue;
-    const normS = normalizeHebrew(b.seriesName);
+    const normS = normalizeSeriesName(b.seriesName);
     if (!normS) continue;
     const entry = bySeries.get(normS) || {
       displayName: b.seriesName.trim(),
@@ -248,11 +269,19 @@ export function buildSeriesContext(books: LibraryBookInput[]): SeriesContextSumm
         : 0;
 
     if (maxRating >= 9 || avgRating >= 8.5) {
-      const readOrders = readInSeries
-        .map((b) => b.seriesOrder)
-        .filter((o): o is number => typeof o === "number" && o >= 1);
-      if (readOrders.length > 0) {
-        const maxReadOrder = Math.max(...readOrders);
+      const orderedRead = readInSeries.filter(
+        (b): b is LibraryBookInput & { seriesOrder: number } =>
+          typeof b.seriesOrder === "number" && b.seriesOrder >= 1
+      );
+      if (orderedRead.length > 0) {
+        const latestRead = orderedRead.reduce((best, cur) =>
+          cur.seriesOrder > best.seriesOrder ? cur : best
+        );
+        // If the most recently read volume dropped to <= 6, stop pushing sequels automatically!
+        if (latestRead.rating !== null && latestRead.rating <= 6) {
+          continue;
+        }
+        const maxReadOrder = latestRead.seriesOrder;
         const nextOrder = maxReadOrder + 1;
         const alreadyHaveNext = info.books.some(
           (b) => b.seriesOrder === nextOrder
@@ -414,6 +443,10 @@ export async function generateRecommendations(
     ...sessionExcluded,
   ];
 
+  const libbyLibraryKey = sanitizeLibbyLibraryKey(input.libbyLibraryKey);
+  const isTbrMode = input.mode === "tbr" && wantToRead.length > 0;
+
+  // Keep prompt lean & fast even for power readers with 100-200 books
   const tasteProfile = [
     favGenres.length > 0
       ? `### ז'אנרים מועדפים (מציונים 7-10): ${favGenres.join(", ")}\n`
@@ -421,27 +454,48 @@ export async function generateRecommendations(
     avoidedAuthors.length > 0
       ? `### סופרים להימנע מהם (דורגו 1-5): ${avoidedAuthors.join(", ")}\n`
       : "",
-    seriesCtx.openLovedSeriesLines.length > 0
+    !isTbrMode && seriesCtx.openLovedSeriesLines.length > 0
       ? `### סדרות אהובות פתוחות להמשך ישיר (שלב 1-2 לכל היותר אם מתאים למצב הרוח ויצא בעברית):\n${seriesCtx.openLovedSeriesLines.join("\n")}\n`
       : "",
-    formatBooksSection("אהובים מאוד (ציון 9-10 — מסודרים מהאחרון שנקרא)", loved, 3),
-    formatBooksSection("אהובים (ציון 7-8)", liked),
-    formatBooksSection("אהובים במידה בינונית (ציון 6)", neutral),
-    formatBooksSection("פחות התחברתי (ציון 1-5 — להימנע מהסגנון הזה!)", disliked),
-    formatBooksSection("נטשתי באמצע (לא סיימתי — להימנע מהסגנון ומהסדרה!)", dnfBooks),
-    formatBooksSection("נקרא ללא ציון", unratedRead),
-    formatBooksSection("בקריאה כרגע", currentlyReading),
     formatBooksSection(
-      "כבר ברשימת 'רוצה לקרוא' (אין להמליץ עליהם שוב, אך משקפים כיוונים מסקרנים עכשיו)",
-      wantToRead
+      "אהובים מאוד (ציון 9-10 — מסודרים מהאחרון שנקרא)",
+      loved.slice(0, 25),
+      3
     ),
+    formatBooksSection("אהובים (ציון 7-8)", liked.slice(0, 15)),
+    formatBooksSection("אהובים במידה בינונית (ציון 6)", neutral.slice(0, 8)),
+    formatBooksSection(
+      "פחות התחברתי (ציון 1-5 — להימנע מהסגנון הזה!)",
+      disliked.slice(0, 15)
+    ),
+    formatBooksSection(
+      "נטשתי באמצע (לא סיימתי — להימנע מהסגנון ומהסדרה!)",
+      dnfBooks.slice(0, 15)
+    ),
+    formatBooksSection("נקרא ללא ציון", unratedRead.slice(0, 10)),
+    formatBooksSection("בקריאה כרגע", currentlyReading.slice(0, 10)),
+    !isTbrMode
+      ? formatBooksSection(
+          "כבר ברשימת 'רוצה לקרוא' (אין להמליץ עליהם שוב, אך משקפים כיוונים מסקרנים עכשיו)",
+          wantToRead.slice(0, 20)
+        )
+      : "",
   ]
     .filter(Boolean)
     .join("\n");
 
   const hasLibrary = input.books.length > 0;
 
-  const systemPrompt = `אתה אוצר ספרות מומחה ("תולעת ספרים") לשוק הספרים העברי בישראל, שמכיר לעומק את הקטלוג של אפליקציית "עברית" (e-vrit.co.il) ושל "ליבי" (הספרייה הדיגיטלית הישראלית / בית אריאלה).
+  const systemPrompt = isTbrMode
+    ? `אתה אוצר ספרות אישי ("תולעת ספרים") שעוזר לבחור את הספר הבא מתוך רשימת "רוצה לקרוא" הקיימת של הקורא/ת!
+המטרה שלך: לבחור אך ורק מתוך רשימת "רוצה לקרוא" שסופקה את 4 הספרים המתאימים ביותר למצב הרוח המבוקש ולטעם האישי (מדורגים מההתאמה הגבוהה ביותר #1 ומטה).
+
+כללי ברזל:
+1. אסור בתכלית האיסור להמציא או להציע ספר שלא מופיע במפורש ברשימת "רוצה לקרוא" שסופקה! החזר את שם הספר ושם המחבר בדיוק כפי שהם מופיעים ברשימה.
+2. כתוב לכל ספר נימוק אישי משכנע (2 משפטים בעברית, בניסוח ניטרלי מגדרית) למה כדאי לשלוף דווקא אותו מהרשימה עכשיו על סמך הטעם ומצב הרוח.
+3. הוסף 2-3 תגיות אווירה קצרות בעברית (vibeTags, 1-2 מילים כ"א, למשל: "קצב מהיר", "טוויסט בסוף", "מרגש", "הומור חד", "קצר וקולע") והערכת עמודים (estimatedPages).
+4. בחר genre מתוך: ${BOOK_GENRES.join(" | ")}.`
+    : `אתה אוצר ספרות מומחה ("תולעת ספרים") לשוק הספרים העברי בישראל, שמכיר לעומק את הקטלוג של אפליקציית "עברית" (e-vrit.co.il) ושל "ליבי" (הספרייה הדיגיטלית הישראלית).
 המטרה שלך: להמליץ על 12 ספרים אמיתיים שפורסמו **בעברית בישראל** (מקור או תרגום מוכר ורשמי לעברית) ומתאימים במדויק לטעם האישי.
 
 כללי ברזל:
@@ -450,14 +504,30 @@ export async function generateRecommendations(
 3. חוקי סדרות (חובה!): לעולם אל תמליץ על ספר #2 ומעלה בסדרה אלא אם הספר הקודם בסדרה (N-1) כבר נקרא. בסדרה חדשה שטרם הותחלה — מותר להמליץ אך ורק על ספר #1.
 4. גיוון ואנטי-קלישאות: לכל היותר ספר אחד מכל סופר/ת. מתוך 12 ההמלצות, שלב 4-5 ספרים מוכרים ואהובים + 4-5 פנינים ספרותיות פחות נדושות (לא רק אותה רשימת BookTok שחוקה) + 2-3 ספרי מקור ישראלי איכותיים (ואם נבחר "מקור ישראלי" — כל 12 הספרים חייבים להיכתב במקור בעברית ע"י סופרים ישראלים).
 5. נתח לעומק את ההערות האישיות — הן משקפות בדיוק מה הקורא/ת אוהב/ת או דוחה (קצב, סגנון, סופים, רגישויות).
-6. לכל ספר, כתוב נימוק אישי מדויק בעברית (2 משפטים, בניסוח ניטרלי מגדרית שמתאים גם לגבר וגם לאישה) שמסביר למה הספר מתאים תוך התייחסות ישירה לספרים שדורגו גבוה.
+6. לכל ספר, כתוב נימוק אישי מדויק בעברית (2 משפטים, בניסוח ניטרלי מגדרית שמתאים גם לגבר וגם לאישה) שמסביר למה הספר מתאים תוך התייחסות ישירה לספרים שדורגו גבוה, וצרף 2-3 תגיות אווירה קצרות (vibeTags) והערכת עמודים (estimatedPages).
 7. כתוב את שם הספר ושם המחבר בעברית מדויקת (בלי להוסיף שם באנגלית בסוגריים). בחר את genre אך ורק מתוך: ${BOOK_GENRES.join(" | ")}.`;
 
-  const userPrompt = `${
-    hasLibrary
-      ? `הנה פרופיל הקריאה האישי:\n${tasteProfile}`
-      : "הספרייה עדיין ריקה, אז המלץ על 12 ספרים מעולים, אהובים ומגוונים בעברית שמתאימים בדיוק לסגנון המבוקש."
-  }
+  const userPrompt = isTbrMode
+    ? `${hasLibrary ? `פרופיל הטעם האישי:\n${tasteProfile}\n` : ""}
+### רשימת "רוצה לקרוא" (בחר אך ורק מתוך הספרים הבאים!):
+${wantToRead
+  .slice(0, 60)
+  .map(
+    (b, i) =>
+      `${i + 1}. "${b.title}" מאת ${b.author || "לא צוין"}${b.genre ? ` (${b.genre})` : ""}${b.seriesName ? ` [סדרה: ${b.seriesName}${b.seriesOrder ? ` #${b.seriesOrder}` : ""}]` : ""}${b.notes?.trim() ? ` — הערה: "${b.notes.trim().slice(0, 140)}"` : ""}`
+  )
+  .join("\n")}
+
+### מצב הרוח המבוקש עכשיו:
+- סגנון נבחר: ${input.moodLabel} (${input.moodPromptHint})
+${input.customNote?.trim() ? `- בקשה נוספת: "${input.customNote.trim()}"` : ""}
+
+בחר את ${Math.min(4, wantToRead.length)} הספרים הכי מתאימים מתוך רשימת "רוצה לקרוא" שלמעלה, מדורגים מ-#1 ומטה.`
+    : `${
+        hasLibrary
+          ? `הנה פרופיל הקריאה האישי:\n${tasteProfile}`
+          : "הספרייה עדיין ריקה, אז המלץ על 12 ספרים מעולים, אהובים ומגוונים בעברית שמתאימים בדיוק לסגנון המבוקש."
+      }
 
 ### הסגנון / מצב הרוח המבוקש עכשיו:
 - סגנון נבחר: ${input.moodLabel} (${input.moodPromptHint})
@@ -468,78 +538,95 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
 
 המלץ על 12 ספרים מעולים בעברית בלבד, מדורגים מההתאמה הגבוהה ביותר (#1) ומטה.`;
 
-  const { result: genRes, modelUsed } = await generateWithFallback(ai, (model) =>
-    ai.models.generateContent({
-      model,
-      contents: userPrompt,
-      config: {
-        systemInstruction: systemPrompt,
-        temperature: 0.7,
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.ARRAY,
-          items: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING, description: "שם הספר המדויק בעברית" },
-              author: { type: Type.STRING, description: "שם המחבר בעברית" },
-              originalLanguage: {
-                type: Type.STRING,
-                description: 'שפת המקור של הספר: "he" / "en" / "other"',
+  const { result: genRes, modelUsed } = await generateWithFallback(
+    ai,
+    (model) =>
+      ai.models.generateContent({
+        model,
+        contents: userPrompt,
+        config: {
+          systemInstruction: systemPrompt,
+          temperature: isTbrMode ? 0.35 : 0.7,
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                title: { type: Type.STRING, description: "שם הספר המדויק בעברית" },
+                author: { type: Type.STRING, description: "שם המחבר בעברית" },
+                originalLanguage: {
+                  type: Type.STRING,
+                  description: 'שפת המקור של הספר: "he" / "en" / "other"',
+                },
+                hasOfficialEnglishEdition: {
+                  type: Type.BOOLEAN,
+                  description:
+                    "true רק אם הספר יצא רשמית באנגלית (מקור אנגלי או תרגום אנגלי רשמי). לעולם אל תמציא תרגום מילולי!",
+                },
+                englishTitle: {
+                  type: Type.STRING,
+                  description:
+                    'השם הרשמי באנגלית, או "" אם hasOfficialEnglishEdition=false',
+                },
+                englishAuthor: {
+                  type: Type.STRING,
+                  description: "שם המחבר באנגלית (או מחרוזת ריקה)",
+                },
+                seriesName: {
+                  type: Type.STRING,
+                  description: "שם הסדרה בעברית אם הספר חלק מסדרה, אחרת מחרוזת ריקה",
+                },
+                seriesOrder: {
+                  type: Type.INTEGER,
+                  description: "מספר הכרך בסדרה (1, 2, 3...) או 0 אם ספר בודד",
+                },
+                estimatedPages: {
+                  type: Type.INTEGER,
+                  description: "הערכת מספר עמודים במהדורה העברית (שלם 50..1500, או 0 אם לא ידוע)",
+                },
+                vibeTags: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description:
+                    '2-3 תגיות אווירה קצרות בעברית (1-2 מילים כ"א), למשל: ["קצב מהיר", "טוויסט בסוף"]',
+                },
+                genre: { type: Type.STRING, description: "ז'אנר מתוך הרשימה" },
+                shortSynopsis: {
+                  type: Type.STRING,
+                  description: "תקציר קצר ומסקרן בעברית (1-2 משפטים, ללא ספוילרים)",
+                },
+                reason: {
+                  type: Type.STRING,
+                  description:
+                    "למה הספר מתאים ספציפית על בסיס הדירוגים וההערות (בניסוח ניטרלי מגדרית)",
+                },
+                basedOn: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description:
+                    "1-2 שמות ספרים מהספרייה שההמלצה נשענת עליהם (או מערך ריק אם הספרייה ריקה)",
+                },
               },
-              hasOfficialEnglishEdition: {
-                type: Type.BOOLEAN,
-                description:
-                  "true רק אם הספר יצא רשמית באנגלית (מקור אנגלי או תרגום אנגלי רשמי). לעולם אל תמציא תרגום מילולי!",
-              },
-              englishTitle: {
-                type: Type.STRING,
-                description:
-                  'השם הרשמי באנגלית, או "" אם hasOfficialEnglishEdition=false',
-              },
-              englishAuthor: {
-                type: Type.STRING,
-                description: "שם המחבר באנגלית (או מחרוזת ריקה)",
-              },
-              seriesName: {
-                type: Type.STRING,
-                description: "שם הסדרה בעברית אם הספר חלק מסדרה, אחרת מחרוזת ריקה",
-              },
-              seriesOrder: {
-                type: Type.INTEGER,
-                description: "מספר הכרך בסדרה (1, 2, 3...) או 0 אם ספר בודד",
-              },
-              genre: { type: Type.STRING, description: "ז'אנר מתוך הרשימה" },
-              shortSynopsis: {
-                type: Type.STRING,
-                description: "תקציר קצר ומסקרן בעברית (1-2 משפטים, ללא ספוילרים)",
-              },
-              reason: {
-                type: Type.STRING,
-                description:
-                  "למה הספר מתאים ספציפית על בסיס הדירוגים וההערות (בניסוח ניטרלי מגדרית)",
-              },
-              basedOn: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description:
-                  "1-2 שמות ספרים מהספרייה שההמלצה נשענת עליהם (או מערך ריק אם הספרייה ריקה)",
-              },
+              required: [
+                "title",
+                "author",
+                "originalLanguage",
+                "hasOfficialEnglishEdition",
+                "estimatedPages",
+                "vibeTags",
+                "genre",
+                "shortSynopsis",
+                "reason",
+                "basedOn",
+              ],
             },
-            required: [
-              "title",
-              "author",
-              "originalLanguage",
-              "hasOfficialEnglishEdition",
-              "genre",
-              "shortSynopsis",
-              "reason",
-              "basedOn",
-            ],
           },
         },
-      },
-    })
+      }),
+    undefined,
+    20_000,
+    42_000
   );
 
   const rawText = genRes.text || "[]";
@@ -579,8 +666,28 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
   const seenTitles = new Set<string>();
   const seenAuthors = new Set<string>();
 
+  const tbrNormalized = new Set(
+    wantToRead.map((b) => normalizeHebrew(b.title)).filter(Boolean)
+  );
+
   const filteredCandidates = candidates.filter((c) => {
     if (!c?.title?.trim()) return false;
+    const normTitle = normalizeHebrew(c.title);
+    if (seenTitles.has(normTitle)) return false;
+
+    if (isTbrMode) {
+      // Strictly keep only books that are actually in the user's want_to_read list!
+      const matchesTbr =
+        tbrNormalized.has(normTitle) ||
+        wantToRead.some((b) => {
+          const nb = normalizeHebrew(b.title);
+          return nb && (nb.includes(normTitle) || normTitle.includes(nb));
+        });
+      if (!matchesTbr) return false;
+      seenTitles.add(normTitle);
+      return true;
+    }
+
     if (
       isIsraeliOriginalMood &&
       c.originalLanguage &&
@@ -588,7 +695,6 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
     ) {
       return false;
     }
-    const normTitle = normalizeHebrew(c.title);
     const baseNorm = normalizeHebrew(parseNumberedHebrewTitle(c.title).baseTitle);
     const normAuthor = normalizeHebrew(c.author || "");
     const cleanSeriesName = c.seriesName?.trim() || null;
@@ -599,8 +705,7 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
 
     if (
       excludedNorm.has(normTitle) ||
-      (excludedNorm.has(baseNorm) && (!order || order === 1)) ||
-      seenTitles.has(normTitle)
+      (excludedNorm.has(baseNorm) && (!order || order === 1))
     ) {
       return false;
     }
@@ -625,8 +730,8 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
       return false;
     }
 
-    // Enforce series rules in TypeScript!
-    const normSeries = cleanSeriesName ? normalizeHebrew(cleanSeriesName) : "";
+    // Enforce series rules in TypeScript using normalized series names!
+    const normSeries = cleanSeriesName ? normalizeSeriesName(cleanSeriesName) : "";
 
     if (normSeries && seriesCtx.blockedSeriesNames.has(normSeries)) {
       return false;
@@ -643,13 +748,15 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
     return true;
   });
 
-  // Verify Libby (Tel Aviv / Beit Ariela) live in parallel!
+  // Verify Libby live in parallel using the user's configured library key!
   const useSearchGrounding =
     process.env.ENABLE_GEMINI_SEARCH_GROUNDING === "true";
 
   const [libbyResults, evritMap] = await Promise.all([
     Promise.all(
-      filteredCandidates.map((c) => verifyLibbyBook(c.title, c.author))
+      filteredCandidates.map((c) =>
+        verifyLibbyBook(c.title, c.author, libbyLibraryKey)
+      )
     ),
     useSearchGrounding
       ? verifyBooksOnEvritWithSearch(ai, modelUsed, filteredCandidates)
@@ -681,6 +788,19 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
       c.seriesOrder <= 100
         ? Math.round(c.seriesOrder)
         : null;
+    const estimatedPages =
+      typeof c.estimatedPages === "number" &&
+      Number.isFinite(c.estimatedPages) &&
+      c.estimatedPages >= 40 &&
+      c.estimatedPages <= 2500
+        ? Math.round(c.estimatedPages)
+        : null;
+    const vibeTags = Array.isArray(c.vibeTags)
+      ? c.vibeTags
+          .map((t) => String(t || "").trim().slice(0, 24))
+          .filter(Boolean)
+          .slice(0, 3)
+      : [];
 
     return {
       title: c.title.trim(),
@@ -689,6 +809,8 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
       englishAuthor: cleanEnAuthor,
       seriesName: cleanSeriesName,
       seriesOrder: cleanSeriesOrder,
+      estimatedPages,
+      vibeTags,
       goodreadsUrl: buildGoodreadsUrl(
         c.title.trim(),
         c.author.trim(),

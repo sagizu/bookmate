@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { unstable_cache } from "next/cache";
 import { GoogleGenAI, Type } from "@google/genai";
 import { verifyFirebaseIdToken } from "@/lib/auth-server";
 import {
@@ -36,9 +37,202 @@ const EMPTY_METADATA: BookMetadataResult = {
 
 const metadataCache = new Map<
   string,
-  { data: BookMetadataResult; expiresAt: number }
+  { data: BookMetadataResult; coverChecked: boolean; expiresAt: number }
 >();
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const CACHE_TTL_SEC = 24 * 60 * 60;
+
+async function computeBookMetadata(
+  title: string,
+  author: string,
+  skipCover: boolean,
+  cachedCoverUrl: string | null
+): Promise<BookMetadataResult> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) return EMPTY_METADATA;
+
+  const ai = new GoogleGenAI({ apiKey });
+  const parsedNum = parseNumberedHebrewTitle(title);
+
+  // Only strip " 1" for Book #1 cover lookup; keep exact title for Volume #2+ so we never fetch Book #1's cover!
+  const hebrewCoverQuery =
+    parsedNum.orderHint === 1 ? parsedNum.baseTitle : title;
+
+  const prompt = `החזר מידע מדויק על הספר הספציפי "${title}"${author ? ` מאת ${author}` : ""}.
+${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNum.orderHint} בסדרה "${parsedNum.baseTitle}")` : ""}
+הקפד לא לבלבל עם ספרים אחרים של אותו סופר/ת!
+
+דוגמאות ייחוס:
+- "עוזרת הבית 1" / פרידה מקפדן -> originalLanguage: "en", hasOfficialEnglishEdition: true, englishTitle: "The Housemaid", englishAuthor: "Freida McFadden", seriesName: "עוזרת הבית", seriesOrder: 1, genre: "מתח ומסתורין", pages: 336
+- "עוזרת הבית 2" / פרידה מקפדן -> originalLanguage: "en", hasOfficialEnglishEdition: true, englishTitle: "The Housemaid's Secret", englishAuthor: "Freida McFadden", seriesName: "עוזרת הבית", seriesOrder: 2, genre: "מתח ומסתורין", pages: 336
+- "שלוש קומות" / אשכול נבו -> originalLanguage: "he", hasOfficialEnglishEdition: true, englishTitle: "Three Floors Up", englishAuthor: "Eshkol Nevo", seriesName: "", seriesOrder: 0, genre: "פרוזה ודרמה", pages: 312
+- "חוכמת הבייגלה" / אילן הייטנר -> originalLanguage: "he", hasOfficialEnglishEdition: false, englishTitle: "", englishAuthor: "", seriesName: "", seriesOrder: 0, genre: "הומור וקליל", pages: 240
+
+כללי פלט:
+- genre: בחר בדיוק אחד מתוך: ${BOOK_GENRES.join(" | ")}
+- pages: מספר עמודים משוער במהדורה העברית (שלם 50..2000; 0 אם לא ידוע)
+- originalLanguage: "he" / "en" / "other"
+- hasOfficialEnglishEdition: true רק אם הספר יצא רשמית באנגלית (מקור אנגלי או תרגום אנגלי רשמי). לעולם אל תמציא תרגום מילולי!
+- englishTitle: השם הרשמי באנגלית (ללא מספר סדרה מיותר כמו " 1"), או "" אם hasOfficialEnglishEdition=false
+- englishAuthor: שם הסופר/ת באנגלית אם englishTitle לא ריק, אחרת ""
+- seriesName: שם הסדרה בעברית אם הספר חלק מסדרה, אחרת ""
+- seriesOrder: מספר הספר בסדרה (1..100) או 0 אם ספר בודד`;
+
+  // Run Gemini metadata lookup AND Hebrew cover search in parallel to avoid sequential waterfall!
+  const [{ result: res }, parallelHebrewCover] = await Promise.all([
+    generateWithFallback(
+      ai,
+      (model) =>
+        ai.models.generateContent({
+          model,
+          contents: prompt,
+          config: {
+            temperature: 0,
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                genre: { type: Type.STRING },
+                pages: { type: Type.INTEGER },
+                originalLanguage: { type: Type.STRING },
+                hasOfficialEnglishEdition: { type: Type.BOOLEAN },
+                englishTitle: { type: Type.STRING },
+                englishAuthor: { type: Type.STRING },
+                seriesName: { type: Type.STRING },
+                seriesOrder: { type: Type.INTEGER },
+              },
+              required: [
+                "genre",
+                "pages",
+                "originalLanguage",
+                "hasOfficialEnglishEdition",
+                "englishTitle",
+                "englishAuthor",
+                "seriesName",
+                "seriesOrder",
+              ],
+            },
+          },
+        }),
+      ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3-flash-preview"],
+      10_000,
+      19_000
+    ),
+    skipCover
+      ? Promise.resolve(null)
+      : findHebrewBookCover(hebrewCoverQuery, author),
+  ]);
+
+  const rawText = (res.text || "{}").trim();
+  const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+  const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : "{}") as {
+    genre?: string;
+    pages?: number;
+    originalLanguage?: string;
+    hasOfficialEnglishEdition?: boolean;
+    englishTitle?: string;
+    englishAuthor?: string;
+    seriesName?: string;
+    seriesOrder?: number;
+  };
+
+  const pages =
+    typeof parsed.pages === "number" &&
+    Number.isFinite(parsed.pages) &&
+    parsed.pages >= 10 &&
+    parsed.pages <= 10000
+      ? Math.round(parsed.pages)
+      : null;
+
+  const isHebrewWithoutEnglish =
+    parsed.originalLanguage === "he" && !parsed.hasOfficialEnglishEdition;
+
+  const seriesName = parsed.seriesName?.trim().slice(0, 150) || null;
+  const seriesOrder =
+    seriesName &&
+    typeof parsed.seriesOrder === "number" &&
+    Number.isFinite(parsed.seriesOrder) &&
+    Math.round(parsed.seriesOrder) >= 1 &&
+    Math.round(parsed.seriesOrder) <= 100
+      ? Math.round(parsed.seriesOrder)
+      : null;
+
+  let englishTitle = isHebrewWithoutEnglish
+    ? null
+    : parsed.englishTitle?.trim().slice(0, 250) || null;
+  if (englishTitle && seriesOrder) {
+    const suffixRe = new RegExp(`(?:\\s*(?:Book|#)?\\s*${seriesOrder})\\s*$`, "i");
+    const cleanedEn = englishTitle.replace(suffixRe, "").trim();
+    if (cleanedEn.length >= 2) englishTitle = cleanedEn;
+  }
+
+  const englishAuthor =
+    englishTitle && parsed.englishAuthor?.trim()
+      ? parsed.englishAuthor.trim().slice(0, 200)
+      : null;
+
+  const coverUrl = skipCover
+    ? cachedCoverUrl
+    : parallelHebrewCover ||
+      (await findEnglishBookCover(englishTitle, englishAuthor));
+
+  return {
+    genre: mapGenreTextToCanonical(parsed.genre),
+    pages,
+    englishTitle,
+    englishAuthor,
+    seriesName,
+    seriesOrder,
+    coverUrl,
+  };
+}
+
+function hasUsefulMetadata(data: BookMetadataResult): boolean {
+  return Boolean(
+    data.genre ||
+      data.pages ||
+      data.englishTitle ||
+      data.seriesName ||
+      data.coverUrl
+  );
+}
+
+async function getCrossIsolateMetadata(
+  cacheKey: string,
+  title: string,
+  author: string,
+  skipCover: boolean,
+  cachedCoverUrl: string | null
+): Promise<BookMetadataResult> {
+  try {
+    const cachedFn = unstable_cache(
+      async () => {
+        const result = await computeBookMetadata(
+          title,
+          author,
+          skipCover,
+          cachedCoverUrl
+        );
+        // Reject empty results so unstable_cache never caches transient failures
+        if (!hasUsefulMetadata(result)) {
+          throw new Error("EMPTY_METADATA_RESULT");
+        }
+        return result;
+      },
+      ["book-metadata-v2", cacheKey, skipCover ? "nocover" : "full"],
+      { revalidate: CACHE_TTL_SEC }
+    );
+    return await cachedFn();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg === "EMPTY_METADATA_RESULT") return EMPTY_METADATA;
+    // Outside Next.js incremental cache (e.g. unit tests) or transient cache error -> direct call
+    if (msg.includes("incrementalCache")) {
+      return computeBookMetadata(title, author, skipCover, cachedCoverUrl);
+    }
+    throw err;
+  }
+}
 
 export async function GET(request: NextRequest) {
   const user = await verifyFirebaseIdToken(
@@ -64,7 +258,11 @@ export async function GET(request: NextRequest) {
   const cacheKey = normalizeHebrew(`${title} ${author}`);
   const now = Date.now();
   const cached = metadataCache.get(cacheKey);
-  if (cached && cached.expiresAt > now && (skipCover || cached.data.coverUrl)) {
+  if (
+    cached &&
+    cached.expiresAt > now &&
+    (skipCover || cached.coverChecked || cached.data.coverUrl)
+  ) {
     return NextResponse.json(cached.data, {
       headers: { "Cache-Control": "private, max-age=3600" },
     });
@@ -99,154 +297,25 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const ai = new GoogleGenAI({ apiKey });
-    const parsedNum = parseNumberedHebrewTitle(title);
-
-    // Only strip " 1" for Book #1 cover lookup; keep exact title for Volume #2+ so we never fetch Book #1's cover!
-    const hebrewCoverQuery =
-      parsedNum.orderHint === 1 ? parsedNum.baseTitle : title;
-
-    const prompt = `החזר מידע מדויק על הספר הספציפי "${title}"${author ? ` מאת ${author}` : ""}.
-${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNum.orderHint} בסדרה "${parsedNum.baseTitle}")` : ""}
-הקפד לא לבלבל עם ספרים אחרים של אותו סופר/ת!
-
-דוגמאות ייחוס:
-- "עוזרת הבית 1" / פרידה מקפדן -> originalLanguage: "en", hasOfficialEnglishEdition: true, englishTitle: "The Housemaid", englishAuthor: "Freida McFadden", seriesName: "עוזרת הבית", seriesOrder: 1, genre: "מתח ומסתורין", pages: 336
-- "עוזרת הבית 2" / פרידה מקפדן -> originalLanguage: "en", hasOfficialEnglishEdition: true, englishTitle: "The Housemaid's Secret", englishAuthor: "Freida McFadden", seriesName: "עוזרת הבית", seriesOrder: 2, genre: "מתח ומסתורין", pages: 336
-- "שלוש קומות" / אשכול נבו -> originalLanguage: "he", hasOfficialEnglishEdition: true, englishTitle: "Three Floors Up", englishAuthor: "Eshkol Nevo", seriesName: "", seriesOrder: 0, genre: "פרוזה ודרמה", pages: 312
-- "חוכמת הבייגלה" / אילן הייטנר -> originalLanguage: "he", hasOfficialEnglishEdition: false, englishTitle: "", englishAuthor: "", seriesName: "", seriesOrder: 0, genre: "הומור וקליל", pages: 240
-
-כללי פלט:
-- genre: בחר בדיוק אחד מתוך: ${BOOK_GENRES.join(" | ")}
-- pages: מספר עמודים משוער במהדורה העברית (שלם 50..2000; 0 אם לא ידוע)
-- originalLanguage: "he" / "en" / "other"
-- hasOfficialEnglishEdition: true רק אם הספר יצא רשמית באנגלית (מקור אנגלי או תרגום אנגלי רשמי). לעולם אל תמציא תרגום מילולי!
-- englishTitle: השם הרשמי באנגלית (ללא מספר סדרה מיותר כמו " 1"), או "" אם hasOfficialEnglishEdition=false
-- englishAuthor: שם הסופר/ת באנגלית אם englishTitle לא ריק, אחרת ""
-- seriesName: שם הסדרה בעברית אם הספר חלק מסדרה, אחרת ""
-- seriesOrder: מספר הספר בסדרה (1..100) או 0 אם ספר בודד`;
-
-    // Run Gemini metadata lookup AND Hebrew cover search in parallel to avoid sequential waterfall!
-    const [{ result: res }, parallelHebrewCover] = await Promise.all([
-      generateWithFallback(
-        ai,
-        (model) =>
-          ai.models.generateContent({
-            model,
-            contents: prompt,
-            config: {
-              temperature: 0,
-              responseMimeType: "application/json",
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  genre: { type: Type.STRING },
-                  pages: { type: Type.INTEGER },
-                  originalLanguage: { type: Type.STRING },
-                  hasOfficialEnglishEdition: { type: Type.BOOLEAN },
-                  englishTitle: { type: Type.STRING },
-                  englishAuthor: { type: Type.STRING },
-                  seriesName: { type: Type.STRING },
-                  seriesOrder: { type: Type.INTEGER },
-                },
-                required: [
-                  "genre",
-                  "pages",
-                  "originalLanguage",
-                  "hasOfficialEnglishEdition",
-                  "englishTitle",
-                  "englishAuthor",
-                  "seriesName",
-                  "seriesOrder",
-                ],
-              },
-            },
-          }),
-        ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3-flash-preview"],
-        10_000
-      ),
-      skipCover
-        ? Promise.resolve(null)
-        : findHebrewBookCover(hebrewCoverQuery, author),
-    ]);
-
-    const rawText = (res.text || "{}").trim();
-    const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-    const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : "{}") as {
-      genre?: string;
-      pages?: number;
-      originalLanguage?: string;
-      hasOfficialEnglishEdition?: boolean;
-      englishTitle?: string;
-      englishAuthor?: string;
-      seriesName?: string;
-      seriesOrder?: number;
-    };
-
-    const pages =
-      typeof parsed.pages === "number" &&
-      Number.isFinite(parsed.pages) &&
-      parsed.pages >= 10 &&
-      parsed.pages <= 10000
-        ? Math.round(parsed.pages)
-        : null;
-
-    const isHebrewWithoutEnglish =
-      parsed.originalLanguage === "he" && !parsed.hasOfficialEnglishEdition;
-
-    const seriesName = parsed.seriesName?.trim().slice(0, 150) || null;
-    const seriesOrder =
-      seriesName &&
-      typeof parsed.seriesOrder === "number" &&
-      Number.isFinite(parsed.seriesOrder) &&
-      Math.round(parsed.seriesOrder) >= 1 &&
-      Math.round(parsed.seriesOrder) <= 100
-        ? Math.round(parsed.seriesOrder)
-        : null;
-
-    let englishTitle = isHebrewWithoutEnglish
-      ? null
-      : parsed.englishTitle?.trim().slice(0, 250) || null;
-    if (englishTitle && seriesOrder) {
-      const suffixRe = new RegExp(`(?:\\s*(?:Book|#)?\\s*${seriesOrder})\\s*$`, "i");
-      const cleanedEn = englishTitle.replace(suffixRe, "").trim();
-      if (cleanedEn.length >= 2) englishTitle = cleanedEn;
-    }
-
-    const englishAuthor =
-      englishTitle && parsed.englishAuthor?.trim()
-        ? parsed.englishAuthor.trim().slice(0, 200)
-        : null;
-
-    const coverUrl = skipCover
-      ? cached?.data.coverUrl ?? null
-      : parallelHebrewCover ||
-        (await findEnglishBookCover(englishTitle, englishAuthor));
-
-    const data: BookMetadataResult = {
-      genre: mapGenreTextToCanonical(parsed.genre),
-      pages,
-      englishTitle,
-      englishAuthor,
-      seriesName,
-      seriesOrder,
-      coverUrl,
-    };
+    const data = await getCrossIsolateMetadata(
+      cacheKey,
+      title,
+      author,
+      skipCover,
+      cached?.data.coverUrl ?? null
+    );
 
     // NEVER cache all-null responses!
-    const hasAnyValue = Boolean(
-      data.genre ||
-        data.pages ||
-        data.englishTitle ||
-        data.seriesName ||
-        data.coverUrl
-    );
-    if (hasAnyValue) {
+    if (hasUsefulMetadata(data)) {
       if (metadataCache.size > 500) {
         const firstKey = metadataCache.keys().next().value;
         if (firstKey) metadataCache.delete(firstKey);
       }
-      metadataCache.set(cacheKey, { data, expiresAt: now + CACHE_TTL_MS });
+      metadataCache.set(cacheKey, {
+        data,
+        coverChecked: !skipCover || Boolean(cached?.coverChecked),
+        expiresAt: now + CACHE_TTL_MS,
+      });
 
       return NextResponse.json(data, {
         headers: { "Cache-Control": "private, max-age=3600" },

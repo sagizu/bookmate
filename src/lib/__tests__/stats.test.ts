@@ -98,4 +98,58 @@ describe("computeReadingStats", () => {
     });
     expect(stats.longestBook?.title).toBe("מקום נעים");
   });
+
+  it("excludes DNF books from read counts/pages/avg and tracks completed vs active series", () => {
+    const withDnfAndSeries: Book[] = [
+      makeBook({
+        id: "s1",
+        title: "הלהב עצמו",
+        seriesName: "טרילוגיית החוק הראשון",
+        seriesOrder: 1,
+        pages: 500,
+        rating: 9,
+        status: "read",
+      }),
+      makeBook({
+        id: "s2",
+        title: "לפני שיתלו אותם",
+        seriesName: "החוק הראשון",
+        seriesOrder: 2,
+        pages: 520,
+        rating: 9,
+        status: "read",
+      }),
+      makeBook({
+        id: "s3",
+        title: "הארי פוטר 1",
+        seriesName: "הארי פוטר",
+        seriesOrder: 1,
+        pages: 320,
+        rating: 10,
+        status: "read",
+      }),
+      makeBook({
+        id: "s4",
+        title: "הארי פוטר 2",
+        seriesName: "הארי פוטר",
+        seriesOrder: 2,
+        pages: 340,
+        rating: null,
+        status: "want_to_read",
+      }),
+      makeBook({
+        id: "d1",
+        title: "ספר שנטשתי",
+        pages: 900,
+        rating: 2,
+        status: "dnf",
+      }),
+    ];
+
+    const stats = computeReadingStats(withDnfAndSeries, "all", 2026);
+    expect(stats.booksReadCount).toBe(3);
+    expect(stats.totalPages).toBe(1340); // excludes DNF 900 & want_to_read 340
+    expect(stats.seriesCompletedCount).toBe(1); // החוק הראשון (2/2 read)
+    expect(stats.seriesActiveCount).toBe(1); // הארי פוטר (1/2 read)
+  });
 });

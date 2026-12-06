@@ -1,3 +1,5 @@
+import { createRemoteJWKSet, jwtVerify } from "jose";
+
 export interface VerifiedFirebaseUser {
   uid: string;
   email: string | null;
@@ -5,9 +7,15 @@ export interface VerifiedFirebaseUser {
   isGuest: boolean;
 }
 
+const FIREBASE_JWKS = createRemoteJWKSet(
+  new URL(
+    "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com"
+  )
+);
+
 /**
- * Verifies a Firebase ID token (both Google users and Anonymous Guests)
- * using the Firebase Auth REST API.
+ * Verifies a Firebase ID token locally (<2ms) using Google's cached JWKS via `jose`
+ * (supports both Google users and Anonymous Guests with zero per-request outbound RTT).
  */
 export async function verifyFirebaseIdToken(
   authHeader: string | null
@@ -18,40 +26,32 @@ export async function verifyFirebaseIdToken(
   const idToken = authHeader.slice(7).trim();
   if (!idToken) return null;
 
-  const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY;
-  if (!apiKey) return null;
+  const projectId = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim();
+  if (!projectId) return null;
 
   try {
-    const res = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ idToken }),
-        signal: AbortSignal.timeout(6000),
-      }
-    );
+    const { payload } = await jwtVerify(idToken, FIREBASE_JWKS, {
+      issuer: `https://securetoken.google.com/${projectId}`,
+      audience: projectId,
+      algorithms: ["RS256"],
+    });
 
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      users?: Array<{
-        localId?: string;
-        email?: string;
-        emailVerified?: boolean;
-      }>;
-    };
+    const uid = typeof payload.sub === "string" ? payload.sub.trim() : "";
+    if (!uid) return null;
 
-    const user = data.users?.[0];
-    if (!user?.localId) return null;
-
-    const email = user.email ? user.email.toLowerCase() : null;
-    const emailVerified = Boolean(user.emailVerified);
-    const isGuest = !email;
+    const rawEmail =
+      typeof payload.email === "string" ? payload.email.trim().toLowerCase() : null;
+    const emailVerified = Boolean(payload.email_verified);
+    const firebaseClaim = payload.firebase as
+      | { sign_in_provider?: string }
+      | undefined;
+    const isAnonymous = firebaseClaim?.sign_in_provider === "anonymous";
+    const isGuest = isAnonymous || !rawEmail;
 
     return {
-      uid: user.localId,
-      email,
-      emailVerified,
+      uid,
+      email: isGuest ? null : rawEmail,
+      emailVerified: isGuest ? false : emailVerified,
       isGuest,
     };
   } catch {

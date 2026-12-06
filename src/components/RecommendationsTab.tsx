@@ -1,8 +1,10 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
+  BookmarkCheck,
   BookmarkPlus,
+  BookOpen,
   Check,
   CheckCircle2,
   Clock,
@@ -18,30 +20,38 @@ import { BookCover } from "@/components/BookCover";
 import {
   buildGoodreadsUrl,
   isBookAlreadyInLibrary,
+  normalizeHebrew,
+  normalizeSeriesName,
 } from "@/lib/book-urls";
 import {
   MOOD_OPTIONS,
   type Book,
   type DismissedRecommendation,
   type MoodOption,
+  type RecommendMode,
   type RecommendationItem,
 } from "@/types/book";
 
 interface RecommendationsTabProps {
   books: Book[];
   dismissed: DismissedRecommendation[];
+  libbyLibraryKey?: string;
   getIdToken: () => Promise<string>;
   onSaveWantToRead: (item: RecommendationItem) => Promise<void>;
+  onStartReadingBook?: (book: Book) => Promise<void>;
   onDismissItem: (item: RecommendationItem) => Promise<void>;
 }
 
 export function RecommendationsTab({
   books,
   dismissed,
+  libbyLibraryKey = "telaviv",
   getIdToken,
   onSaveWantToRead,
+  onStartReadingBook,
   onDismissItem,
 }: RecommendationsTabProps) {
+  const [mode, setMode] = useState<RecommendMode>("discover");
   const [selectedMood, setSelectedMood] = useState<MoodOption>(MOOD_OPTIONS[0]);
   const [customNote, setCustomNote] = useState("");
   const [loading, setLoading] = useState(false);
@@ -49,11 +59,56 @@ export function RecommendationsTab({
   const [recommendations, setRecommendations] = useState<RecommendationItem[]>(
     []
   );
+  const [lastResultMode, setLastResultMode] = useState<RecommendMode>("discover");
   const [modelUsed, setModelUsed] = useState<string | null>(null);
   const [savedTitles, setSavedTitles] = useState<Set<string>>(new Set());
   const [savingTitle, setSavingTitle] = useState<string | null>(null);
   const resultsRef = useRef<HTMLDivElement | null>(null);
   const sessionSeenRef = useRef<string[]>([]);
+
+  const wantToReadBooks = useMemo(
+    () => books.filter((b) => b.status === "want_to_read"),
+    [books]
+  );
+
+  const openLovedSeries = useMemo(() => {
+    const bySeries = new Map<string, { displayName: string; books: Book[] }>();
+    for (const b of books) {
+      if (!b.seriesName?.trim()) continue;
+      const key = normalizeSeriesName(b.seriesName);
+      if (!key) continue;
+      const entry = bySeries.get(key) || {
+        displayName: b.seriesName.trim(),
+        books: [],
+      };
+      entry.books.push(b);
+      bySeries.set(key, entry);
+    }
+    const open: Array<{ seriesName: string; nextOrder: number }> = [];
+    for (const info of bySeries.values()) {
+      if (info.books.some((b) => b.status === "dnf")) continue;
+      const read = info.books.filter((b) => b.status === "read");
+      const ordered = read.filter(
+        (b): b is Book & { seriesOrder: number } =>
+          typeof b.seriesOrder === "number" && b.seriesOrder >= 1
+      );
+      if (ordered.length === 0) continue;
+      const latest = ordered.reduce((best, cur) =>
+        cur.seriesOrder > best.seriesOrder ? cur : best
+      );
+      if (latest.rating !== null && latest.rating <= 6) continue;
+      const ratings = read
+        .map((b) => b.rating)
+        .filter((r): r is number => typeof r === "number");
+      const maxRating = ratings.length > 0 ? Math.max(...ratings) : 0;
+      if (maxRating < 9) continue;
+      const nextOrder = latest.seriesOrder + 1;
+      if (!info.books.some((b) => b.seriesOrder === nextOrder)) {
+        open.push({ seriesName: info.displayName, nextOrder });
+      }
+    }
+    return open.slice(0, 2);
+  }, [books]);
 
   const ratedCount = books.filter(
     (b) => b.status === "read" && b.rating !== null
@@ -79,12 +134,22 @@ export function RecommendationsTab({
 
   const handleRecommend = async (
     moodOverride?: MoodOption,
-    isRefresh = false
+    isRefresh = false,
+    modeOverride?: RecommendMode,
+    customNoteOverride?: string
   ) => {
     const mood = moodOverride || selectedMood;
+    const activeMode = modeOverride ?? mode;
+    const noteToUse = customNoteOverride ?? customNote;
     if (moodOverride) {
       setSelectedMood(moodOverride);
       sessionSeenRef.current = [];
+    }
+    if (modeOverride) {
+      setMode(modeOverride);
+    }
+    if (customNoteOverride !== undefined) {
+      setCustomNote(customNoteOverride);
     }
 
     setLoading(true);
@@ -95,9 +160,10 @@ export function RecommendationsTab({
 
     try {
       const token = await getIdToken();
-      const excludeSession = isRefresh
-        ? sessionSeenRef.current.slice(-30)
-        : [];
+      const excludeSession =
+        isRefresh && activeMode === "discover"
+          ? sessionSeenRef.current.slice(-30)
+          : [];
       const res = await fetch("/api/recommend", {
         method: "POST",
         headers: {
@@ -124,7 +190,9 @@ export function RecommendationsTab({
           excludeSession,
           moodLabel: mood.label,
           moodPromptHint: mood.promptHint,
-          customNote: customNote.trim(),
+          customNote: noteToUse.trim(),
+          mode: activeMode,
+          libbyLibraryKey,
         }),
       });
 
@@ -147,14 +215,17 @@ export function RecommendationsTab({
 
       const nextRecs = data.recommendations || [];
       setRecommendations(nextRecs);
+      setLastResultMode(activeMode);
       setModelUsed(data.modelUsed || null);
       setSavedTitles(new Set());
-      // Track shown titles so "רענון המלצות" returns fresh books!
-      const mergedSeen = [
-        ...sessionSeenRef.current,
-        ...nextRecs.map((r) => r.title),
-      ];
-      sessionSeenRef.current = [...new Set(mergedSeen)].slice(-30);
+      if (activeMode === "discover") {
+        // Track shown titles so "רענון המלצות" returns fresh books!
+        const mergedSeen = [
+          ...sessionSeenRef.current,
+          ...nextRecs.map((r) => r.title),
+        ];
+        sessionSeenRef.current = [...new Set(mergedSeen)].slice(-30);
+      }
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "לא הצלחנו ליצור המלצות כרגע."
@@ -199,12 +270,44 @@ export function RecommendationsTab({
               מה לקרוא עכשיו?
             </h2>
             <p className="text-xs text-[#6C6259] mt-1">
-              {ratedCount > 0
-                ? `ה-AI מנתח ${ratedCount} ספרים שדורגו (כולל ז'אנרים, הערות וציונים) ובודק זמינות בעברית ובליבי בית אריאלה.`
+              {mode === "tbr"
+                ? `ה-AI שולף מתוך ${wantToReadBooks.length} הספרים שלך ב"רוצה לקרוא" את ההתאמה הכי טובה למצב הרוח שלך עכשיו.`
+                : ratedCount > 0
+                ? `ה-AI מנתח ${ratedCount} ספרים שדורגו (ז'אנרים, הערות וציונים) ובודק זמינות חיה בליבי.`
                 : "בחירת מצב רוח תיצור המלצות מעולות בעברית (ככל שידורגו יותר ספרים בספרייה, ההמלצות יהיו מדויקות יותר)."}
             </p>
           </div>
         </div>
+
+        {/* Mode Toggle: Discover New vs Smart TBR Picker */}
+        {wantToReadBooks.length >= 2 && (
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-[#F4EFE7]">
+            <button
+              type="button"
+              onClick={() => setMode("discover")}
+              className={`h-9 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
+                mode === "discover"
+                  ? "bg-white text-[#231F1D] shadow-xs"
+                  : "text-[#6C6259] hover:text-[#231F1D]"
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#B85038]" />
+              גילוי ספרים חדשים
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode("tbr")}
+              className={`h-9 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
+                mode === "tbr"
+                  ? "bg-white text-[#285D4D] shadow-xs"
+                  : "text-[#6C6259] hover:text-[#231F1D]"
+              }`}
+            >
+              <BookmarkCheck className="w-3.5 h-3.5 text-[#285D4D]" />
+              מתוך &ldquo;רוצה לקרוא&rdquo; ({wantToReadBooks.length})
+            </button>
+          </div>
+        )}
 
         {/* Mood / Style Grid (8 moods in 2/4-col symmetry + featured full-width Surprise pill) */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -299,12 +402,16 @@ export function RecommendationsTab({
           {loading ? (
             <>
               <Loader2 className="w-4 h-4 animate-spin" />
-              מחפש המלצות ומאמת בעברית ובליבי...
+              {mode === "tbr"
+                ? 'בוחר ספרים מתוך "רוצה לקרוא" ובודק בליבי...'
+                : "מחפש המלצות ובודק זמינות חיה בליבי..."}
             </>
           ) : (
             <>
               <Sparkles className="w-4 h-4" />
-              המלצות עבורי · {selectedMood.label}
+              {mode === "tbr"
+                ? `בחירה מתוך "רוצה לקרוא" · ${selectedMood.label}`
+                : `המלצות עבורי · ${selectedMood.label}`}
             </>
           )}
         </button>
@@ -347,11 +454,37 @@ export function RecommendationsTab({
                   {topLovedBooks.map((b) => `"${b.title}"`).join(", ")}
                 </p>
               )}
+              {openLovedSeries.length > 0 && (
+                <div className="flex items-center gap-1.5 flex-wrap pt-1">
+                  <span className="text-[#6C6259]">סדרות פתוחות להמשך:</span>
+                  {openLovedSeries.map((s) => (
+                    <button
+                      key={s.seriesName}
+                      type="button"
+                      onClick={() => {
+                        const seriesMood =
+                          MOOD_OPTIONS.find((m) => m.id === "series_next") ||
+                          MOOD_OPTIONS[0];
+                        void handleRecommend(
+                          seriesMood,
+                          false,
+                          "discover",
+                          `המשך סדרת "${s.seriesName}" (#${s.nextOrder})`
+                        );
+                      }}
+                      className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-[#285D4D]/10 hover:bg-[#285D4D]/18 text-[#285D4D] inline-flex items-center gap-1 transition-colors"
+                    >
+                      <Layers className="w-3 h-3" />
+                      {s.seriesName} #{s.nextOrder}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           ) : (
             <p className="text-xs text-[#6C6259] leading-relaxed">
               בחירת מצב רוח למעלה תייצר 6 המלצות אמיתיות בעברית עם בדיקת זמינות
-              חיה בליבי (בית אריאלה) וקישורים ישירים ל&ldquo;עברית&rdquo; ו-Goodreads.
+              חיה בליבי וקישורי חיפוש ל&ldquo;עברית&rdquo; ו-Goodreads.
             </p>
           )}
         </div>
@@ -366,7 +499,7 @@ export function RecommendationsTab({
               בונה המלצות לפי הטעם האישי שלך...
             </p>
             <p className="text-[11px] text-[#6C6259]">
-              בודק במקביל את קטלוג ליבי (בית אריאלה) ואת אתר &ldquo;עברית&rdquo;
+              בודק במקביל את קטלוג ליבי ומכין קישורים ל&ldquo;עברית&rdquo; ו-Goodreads
             </p>
           </div>
           {[1, 2].map((n) => (
@@ -396,6 +529,14 @@ export function RecommendationsTab({
           </div>
 
           {recommendations.map((rec) => {
+            const matchedLibraryBook =
+              lastResultMode === "tbr"
+                ? wantToReadBooks.find((b) => {
+                    const nb = normalizeHebrew(b.title);
+                    const nr = normalizeHebrew(rec.title);
+                    return nb === nr || nb.includes(nr) || nr.includes(nb);
+                  }) || null
+                : null;
             const isSaved =
               savedTitles.has(rec.title) ||
               isBookAlreadyInLibrary(
@@ -478,7 +619,20 @@ export function RecommendationsTab({
                     </h3>
                     <p className="text-xs font-medium text-[#6C6259]">
                       {rec.author}
+                      {rec.estimatedPages ? ` · ~${rec.estimatedPages} עמ׳` : ""}
                     </p>
+                    {rec.vibeTags && rec.vibeTags.length > 0 && (
+                      <div className="flex items-center gap-1 flex-wrap pt-1">
+                        {rec.vibeTags.map((tag) => (
+                          <span
+                            key={tag}
+                            className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#F4EFE7] text-[#524942]"
+                          >
+                            #{tag}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -533,9 +687,7 @@ export function RecommendationsTab({
                     className="h-10 rounded-xl bg-[#285D4D] hover:bg-[#1E473B] text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
                   >
                     <span>
-                      {rec.libby.found
-                        ? "לצפייה בליבי (בית אריאלה)"
-                        : "חיפוש בליבי (בית אריאלה)"}
+                      {rec.libby.found ? "לצפייה בליבי" : "חיפוש בליבי"}
                     </span>
                     <ExternalLink className="w-3.5 h-3.5" />
                   </a>
@@ -551,41 +703,71 @@ export function RecommendationsTab({
                   <ExternalLink className="w-3.5 h-3.5" />
                 </a>
 
-                {/* Save / Dismiss Feedback */}
+                {/* Save / Start Reading / Dismiss Feedback */}
                 <div className="flex items-center gap-2 pt-0.5">
-                  <button
-                    type="button"
-                    disabled={isSaved || isSavingThis}
-                    onClick={() => handleSave(rec)}
-                    className={`flex-1 h-9 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
-                      isSaved
-                        ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                        : "bg-[#FAF7F2] hover:bg-[#F1E9DD] text-[#231F1D] border border-[#E5DACB]"
-                    }`}
-                  >
-                    {isSavingThis ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#B85038]" />
-                    ) : isSaved ? (
-                      <>
-                        <Check className="w-3.5 h-3.5" />
-                        נשמר בספרייה
-                      </>
-                    ) : (
-                      <>
-                        <BookmarkPlus className="w-3.5 h-3.5 text-[#B85038]" />
-                        שמירה ל&ldquo;רוצה לקרוא&rdquo;
-                      </>
-                    )}
-                  </button>
+                  {lastResultMode === "tbr" &&
+                  matchedLibraryBook &&
+                  onStartReadingBook ? (
+                    <button
+                      type="button"
+                      disabled={isSavingThis}
+                      onClick={async () => {
+                        setSavingTitle(rec.title);
+                        try {
+                          await onStartReadingBook(matchedLibraryBook);
+                          setSavedTitles((prev) => new Set(prev).add(rec.title));
+                        } finally {
+                          setSavingTitle(null);
+                        }
+                      }}
+                      className="flex-1 h-9 rounded-xl bg-[#285D4D] hover:bg-[#1E473B] text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      {isSavingThis ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <>
+                          <BookOpen className="w-3.5 h-3.5" />
+                          התחלתי לקרוא
+                        </>
+                      )}
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={isSaved || isSavingThis}
+                        onClick={() => handleSave(rec)}
+                        className={`flex-1 h-9 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                          isSaved
+                            ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                            : "bg-[#FAF7F2] hover:bg-[#F1E9DD] text-[#231F1D] border border-[#E5DACB]"
+                        }`}
+                      >
+                        {isSavingThis ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#B85038]" />
+                        ) : isSaved ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            נשמר בספרייה
+                          </>
+                        ) : (
+                          <>
+                            <BookmarkPlus className="w-3.5 h-3.5 text-[#B85038]" />
+                            שמירה ל&ldquo;רוצה לקרוא&rdquo;
+                          </>
+                        )}
+                      </button>
 
-                  <button
-                    type="button"
-                    onClick={() => handleDismiss(rec)}
-                    className="h-9 px-3 rounded-xl bg-white hover:bg-stone-100 text-[#6C6259] border border-[#EAE1D4] text-xs font-medium inline-flex items-center gap-1"
-                  >
-                    <ThumbsDown className="w-3.5 h-3.5" />
-                    לא מעניין
-                  </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDismiss(rec)}
+                        className="h-9 px-3 rounded-xl bg-white hover:bg-stone-100 text-[#6C6259] border border-[#EAE1D4] text-xs font-medium inline-flex items-center gap-1"
+                      >
+                        <ThumbsDown className="w-3.5 h-3.5" />
+                        לא מעניין
+                      </button>
+                    </>
+                  )}
                 </div>
               </article>
             );
@@ -593,7 +775,7 @@ export function RecommendationsTab({
 
           {modelUsed && (
             <p className="text-[10px] text-center text-[#9B8F82] pt-1">
-              מופעל ע&ldquo;י {modelUsed} · אימות חי מול קטלוג ליבי בית אריאלה ו&ldquo;עברית&rdquo;
+              מופעל ע&ldquo;י {modelUsed} · אימות חי בליבי · קישורי חיפוש ל&ldquo;עברית&rdquo; ו-Goodreads
             </p>
           )}
         </div>

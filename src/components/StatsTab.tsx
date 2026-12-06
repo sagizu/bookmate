@@ -7,6 +7,7 @@ import {
   Calendar,
   FileText,
   Flame,
+  Layers,
   Library,
   Plus,
   Share2,
@@ -23,6 +24,8 @@ interface StatsTabProps {
   books: Book[];
   userName: string;
   isGuest?: boolean;
+  cloudAnnualGoal?: number | null;
+  onSaveAnnualGoal?: (goal: number) => Promise<void>;
   onEditBook: (book: Book) => void;
   onOpenAdd?: () => void;
   onNotify: (msg: string) => void;
@@ -34,17 +37,30 @@ export function StatsTab({
   books,
   userName,
   isGuest = false,
+  cloudAnnualGoal,
+  onSaveAnnualGoal,
   onEditBook,
   onOpenAdd,
   onNotify,
 }: StatsTabProps) {
   const currentYear = new Date().getFullYear();
   const [selectedYear, setSelectedYear] = useState<number | "all">(currentYear);
-  const [annualGoal, setAnnualGoal] = useState<number>(12);
-  const [goalDraft, setGoalDraft] = useState<string>("12");
+  const [annualGoal, setAnnualGoal] = useState<number>(cloudAnnualGoal ?? 12);
+  const [goalDraft, setGoalDraft] = useState<string>(
+    String(cloudAnnualGoal ?? 12)
+  );
   const [editingGoal, setEditingGoal] = useState(false);
 
   useEffect(() => {
+    if (
+      typeof cloudAnnualGoal === "number" &&
+      cloudAnnualGoal >= 1 &&
+      cloudAnnualGoal <= 365
+    ) {
+      setAnnualGoal(cloudAnnualGoal);
+      setGoalDraft(String(cloudAnnualGoal));
+      return;
+    }
     try {
       const saved = window.localStorage.getItem(GOAL_STORAGE_KEY);
       if (saved) {
@@ -57,7 +73,7 @@ export function StatsTab({
     } catch {
       // Ignore storage errors
     }
-  }, []);
+  }, [cloudAnnualGoal]);
 
   const updateGoal = (next: number) => {
     const clamped = Math.max(1, Math.min(365, next));
@@ -67,6 +83,9 @@ export function StatsTab({
       window.localStorage.setItem(GOAL_STORAGE_KEY, String(clamped));
     } catch {
       // Ignore storage errors
+    }
+    if (onSaveAnnualGoal) {
+      void onSaveAnnualGoal(clamped);
     }
   };
 
@@ -324,10 +343,32 @@ export function StatsTab({
           <p className="text-[11px] text-[#9B8F82]">
             {stats.libbyCount > 0
               ? `חיסכון משוער ~₪${(stats.libbyCount * 42).toLocaleString("he-IL")}`
-              : "בית אריאלה — חינם לגמרי"}
+              : "הספרייה הדיגיטלית — חינם לגמרי"}
           </p>
         </div>
       </div>
+
+      {/* Series Progress Card */}
+      {(stats.seriesCompletedCount > 0 || stats.seriesActiveCount > 0) && (
+        <div className="bg-white rounded-2xl px-4 py-3 border border-[#EAE1D4] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs font-bold text-[#231F1D]">
+            <Layers className="w-4 h-4 text-[#B85038]" />
+            <span>סדרות ספרים</span>
+          </div>
+          <div className="flex items-center gap-2 text-xs">
+            {stats.seriesCompletedCount > 0 && (
+              <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold">
+                {stats.seriesCompletedCount} הושלמו
+              </span>
+            )}
+            {stats.seriesActiveCount > 0 && (
+              <span className="px-2.5 py-1 rounded-full bg-[#B85038]/10 text-[#973D28] font-semibold">
+                {stats.seriesActiveCount} פעילות
+              </span>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Empty Year State */}
       {stats.booksReadCount === 0 && (

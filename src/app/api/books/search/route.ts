@@ -10,6 +10,8 @@ import {
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import type { SearchBookResult } from "@/types/book";
 
+export const maxDuration = 15;
+
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const searchCache = new Map<
   string,
@@ -68,12 +70,11 @@ export async function GET(request: NextRequest) {
   if (results.length < 2 && suggestions.length > 0) {
     const topSuggestion = suggestions[0];
     if (normalizeHebrew(topSuggestion) !== cacheKey) {
-      const [expLibby, expStei, expSimania] = await Promise.all([
+      const [expLibby, expStei] = await Promise.all([
         searchLibbyTelAviv(topSuggestion, 5),
         searchSteimatzkyHebrew(topSuggestion, 5),
-        searchSimaniaHebrew(topSuggestion, 4),
       ]);
-      candidates = [...candidates, ...expLibby, ...expStei, ...expSimania];
+      candidates = [...candidates, ...expLibby, ...expStei];
       results = mergeAndRankSearchResults(q, candidates, 8);
       if (results.length === 0) {
         results = mergeAndRankSearchResults(topSuggestion, candidates, 8);

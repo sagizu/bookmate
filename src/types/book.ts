@@ -62,15 +62,11 @@ export interface UserProfile {
   email: string | null;
   photoURL: string | null;
   isGuest?: boolean;
-  isHousehold?: boolean;
+  annualGoal?: number | null;
+  libbyLibraryKey?: string | null;
 }
 
-export interface AllowedEmailEntry {
-  id: string; // lowercase email
-  email: string;
-  label: string;
-  addedAt: Date;
-}
+export type RecommendMode = "discover" | "tbr";
 
 export interface DismissedRecommendation {
   id: string;
@@ -120,6 +116,8 @@ export interface RecommendationItem {
   englishAuthor?: string | null;
   seriesName?: string | null;
   seriesOrder?: number | null;
+  estimatedPages?: number | null;
+  vibeTags?: string[];
   goodreadsUrl?: string;
   reason: string;
   shortSynopsis: string;

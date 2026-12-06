@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   isBookAlreadyInLibrary,
+  normalizeSeriesName,
   parseNumberedHebrewTitle,
 } from "@/lib/book-urls";
 import {
@@ -154,6 +155,34 @@ describe("buildSeriesContext (series-aware AI recommendations)", () => {
     expect(ctx.blockedSeriesNames.has("סדרה שננטשה")).toBe(true);
     expect(ctx.readSeriesOrders.has("סדרה שננטשה")).toBe(false);
     expect(ctx.readSeriesOrders.get("עוזרת הבית")?.has(1)).toBe(true);
+  });
+
+  it("normalizes Hebrew series prefixes and stops recommending next volume when latest read drops to <=6", () => {
+    expect(normalizeSeriesName("סדרת עוזרת הבית")).toBe("עוזרת הבית");
+    expect(normalizeSeriesName("טרילוגיית החוק הראשון")).toBe("החוק הראשון");
+
+    const books: LibraryBookInput[] = [
+      {
+        title: "ספר 1",
+        author: "סופר א",
+        seriesName: "טרילוגיית החוק הראשון",
+        seriesOrder: 1,
+        rating: 10,
+        status: "read",
+      },
+      {
+        title: "ספר 2",
+        author: "סופר א",
+        seriesName: "החוק הראשון",
+        seriesOrder: 2,
+        rating: 6, // Dropped to 6 -> should NOT push #3 automatically
+        status: "read",
+      },
+    ];
+    const ctx = buildSeriesContext(books);
+    expect(ctx.openLovedSeriesLines).toHaveLength(0);
+    expect(ctx.readSeriesOrders.get("החוק הראשון")?.has(1)).toBe(true);
+    expect(ctx.readSeriesOrders.get("החוק הראשון")?.has(2)).toBe(true);
   });
 });
 

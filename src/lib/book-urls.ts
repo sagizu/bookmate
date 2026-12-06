@@ -10,6 +10,24 @@ export function normalizeHebrew(input: string): string {
     .toLowerCase();
 }
 
+const HEBREW_SERIES_PREFIX_RE =
+  /^(?:סדרת|טרילוגיית|הטרילוגיה של|סאגת|מחזור|רביעיית|דואולוגיית|the)\s+/i;
+
+/**
+ * Normalize series names so "סדרת עוזרת הבית" and "עוזרת הבית" (or "טרילוגיית החוק הראשון"
+ * and "החוק הראשון") match consistently across Library, Series stacks, and AI recommendations.
+ */
+export function normalizeSeriesName(input: string | null | undefined): string {
+  if (!input) return "";
+  let norm = normalizeHebrew(input);
+  for (let i = 0; i < 2; i++) {
+    const stripped = norm.replace(HEBREW_SERIES_PREFIX_RE, "").trim();
+    if (stripped === norm || stripped.length < 2) break;
+    norm = stripped;
+  }
+  return norm;
+}
+
 const STANDALONE_NUMERIC_TITLES = new Set([
   "מלכוד 22",
   "תחנה 11",
@@ -74,12 +92,28 @@ export function buildEvritSearchUrl(title: string, author?: string): string {
   return `https://www.e-vrit.co.il/?search=${encodeURIComponent(q)}`;
 }
 
-export function buildLibbySearchUrl(query: string): string {
-  return `https://telaviv.overdrive.com/search?query=${encodeURIComponent(query.trim())}`;
+const DEFAULT_LIBBY_LIBRARY_KEY = "telaviv";
+const LIBBY_KEY_RE = /^[a-z0-9-]{1,40}$/;
+
+export function sanitizeLibbyLibraryKey(key?: string | null): string {
+  const cleaned = (key || "").trim().toLowerCase();
+  return LIBBY_KEY_RE.test(cleaned) ? cleaned : DEFAULT_LIBBY_LIBRARY_KEY;
 }
 
-export function buildLibbyDirectUrl(libbyId: string): string {
-  return `https://telaviv.overdrive.com/media/${encodeURIComponent(libbyId)}`;
+export function buildLibbySearchUrl(
+  query: string,
+  libraryKey?: string | null
+): string {
+  const key = sanitizeLibbyLibraryKey(libraryKey);
+  return `https://${key}.overdrive.com/search?query=${encodeURIComponent(query.trim())}`;
+}
+
+export function buildLibbyDirectUrl(
+  libbyId: string,
+  libraryKey?: string | null
+): string {
+  const key = sanitizeLibbyLibraryKey(libraryKey);
+  return `https://${key}.overdrive.com/media/${encodeURIComponent(libbyId)}`;
 }
 
 export function buildGoodreadsUrl(
@@ -121,9 +155,7 @@ export function isBookAlreadyInLibrary(
   const normCandEn = candidate.englishTitle
     ? normalizeHebrew(candidate.englishTitle)
     : "";
-  const normCandSeries = candidate.seriesName
-    ? normalizeHebrew(candidate.seriesName)
-    : "";
+  const normCandSeries = normalizeSeriesName(candidate.seriesName);
 
   for (const b of existingBooks) {
     const normB = normalizeHebrew(b.title);
@@ -156,7 +188,7 @@ export function isBookAlreadyInLibrary(
       candOrder != null &&
       b.seriesName &&
       bOrder === candOrder &&
-      normalizeHebrew(b.seriesName) === normCandSeries
+      normalizeSeriesName(b.seriesName) === normCandSeries
     ) {
       return true;
     }
