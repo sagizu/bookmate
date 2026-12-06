@@ -12,6 +12,7 @@ import {
   mapOverdriveSubjectsToGenre,
   mergeAndRankSearchResults,
   normalizeHebrew,
+  parseBooknetHtml,
   parseSimaniaMetaDescription,
   parseSteimatzkyHtml,
   scoreSearchRelevance,
@@ -473,5 +474,31 @@ describe("verifyLibbyBook volume collision protection", () => {
     const resVol1 = await verifyLibbyBook("עוזרת הבית 1", "פרידה מקפדן");
     expect(resVol1.found).toBe(true);
     expect(resVol1.libbyId).toBe("book1-id");
+  });
+});
+
+describe("parseBooknetHtml (primary Israeli printed book catalog)", () => {
+  it("extracts clean printed covers and filters out digital editions and bundles", () => {
+    const html = `
+      <div class="card">
+        <a href="/מוצרים/עוזרת-הבית-1-27700019958"><h3 class="productTitle">עוזרת הבית \\ עוזרת הבית 1</h3></a>
+        <a class="product-author">פרידה מקפדן</a>
+      </div>
+      <div class="card">
+        <a href="/מוצרים/שלוש-קומות-דיגיטלי-5300140925"><h3 class="productTitle">שלוש קומות מהדורה דיגיטלית</h3></a>
+        <a class="product-author">אשכול נבו</a>
+      </div>
+      <div class="card">
+        <a href="/מוצרים/מארז-עוזרת-הבית-999999"><h3 class="productTitle">מארז עוזרת הבית 3 ב-1</h3></a>
+        <a class="product-author">פרידה מקפדן</a>
+      </div>
+    `;
+    const parsed = parseBooknetHtml(html, 6);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]).toMatchObject({
+      title: "עוזרת הבית 1",
+      author: "פרידה מקפדן",
+      coverUrl: "https://cdn.booknet.co.il/images/site/products/jpg/27700019958.jpg",
+    });
   });
 });

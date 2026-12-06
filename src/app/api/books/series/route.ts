@@ -8,6 +8,7 @@ import {
   mapGenreTextToCanonical,
   normalizeHebrew,
   pickBestCoverCandidate,
+  searchBooknetHebrew,
   searchLibbyTelAviv,
   searchSteimatzkyHebrew,
 } from "@/lib/catalogs";
@@ -67,7 +68,6 @@ async function computeSeriesLookup(
 - books: מערך מסודר של עד 15 ספרים מרכזיים בסדרה:
   - order: מספר הכרך (1, 2, 3...)
   - title: שם הספר הרשמי בעברית
-  - pages: מספר העמודים הרשמי של המהדורה המודפסת הרגילה בעברית (לא ספר דיגיטלי; 0 אם לא ידוע בוודאות — אל תנחש!)
   - englishTitle: השם הרשמי באנגלית (או "" אם hasOfficialEnglishEdition=false)
   - englishAuthor: שם הסופר/ת באנגלית (או "" אם לא רלוונטי)`;
 
@@ -95,14 +95,12 @@ async function computeSeriesLookup(
                   properties: {
                     order: { type: Type.INTEGER },
                     title: { type: Type.STRING },
-                    pages: { type: Type.INTEGER },
                     englishTitle: { type: Type.STRING },
                     englishAuthor: { type: Type.STRING },
                   },
                   required: [
                     "order",
                     "title",
-                    "pages",
                     "englishTitle",
                     "englishAuthor",
                   ],
@@ -162,20 +160,32 @@ async function computeSeriesLookup(
   const shouldAlsoQueryAuthor =
     Boolean(author) && normalizeHebrew(author) !== normalizeHebrew(seriesName);
 
-  const [seriesLibby, seriesStei, authorLibby, authorStei] = await Promise.all([
+  const [
+    seriesBooknet,
+    seriesLibby,
+    seriesStei,
+    authorBooknet,
+    authorLibby,
+    authorStei,
+  ] = await Promise.all([
+    searchBooknetHebrew(seriesName, 16),
     searchLibbyTelAviv(seriesName, 20),
     searchSteimatzkyHebrew(seriesName, 16),
+    shouldAlsoQueryAuthor
+      ? searchBooknetHebrew(author, 16)
+      : Promise.resolve([]),
     shouldAlsoQueryAuthor ? searchLibbyTelAviv(author, 20) : Promise.resolve([]),
     shouldAlsoQueryAuthor
       ? searchSteimatzkyHebrew(author, 16)
       : Promise.resolve([]),
   ]);
 
+  const pooledBooknetHits = [...seriesBooknet, ...authorBooknet];
   const pooledLibbyHits = [...seriesLibby, ...authorLibby];
   const pooledSteiHits = [...seriesStei, ...authorStei];
 
   // 2. Enrich ALL volumes in the series (up to 15) with concurrency 5:
-  //    Pooled Hebrew cover (Steimatzky/Libby) -> Apple Books high-res -> Open Library
+  //    Primary Israeli print cover (Booknet) -> Libby -> Steimatzky -> Apple Books -> Open Library
   const enrichedBooks: SeriesBookCandidate[] = await mapWithConcurrency(
     rawBooks,
     5,
@@ -185,10 +195,6 @@ async function computeSeriesLookup(
         typeof b.order === "number" && b.order >= 1 && b.order <= 100
           ? Math.round(b.order)
           : idx + 1;
-      const pages =
-        typeof b.pages === "number" && b.pages >= 10 && b.pages <= 10000
-          ? Math.round(b.pages)
-          : null;
       const englishTitle = isHebrewWithoutEnglish
         ? null
         : b.englishTitle?.trim().slice(0, 250) || null;
@@ -201,6 +207,16 @@ async function computeSeriesLookup(
       let libbyId: string | null = null;
       let verifiedInHebrew = false;
 
+      const booknetMatch = pickBestCoverCandidate(
+        cleanTitle,
+        author,
+        pooledBooknetHits
+      );
+      if (booknetMatch) {
+        coverUrl = booknetMatch.coverUrl || null;
+        verifiedInHebrew = true;
+      }
+
       const libbyMatch = pickBestCoverCandidate(
         cleanTitle,
         author,
@@ -208,7 +224,9 @@ async function computeSeriesLookup(
       );
       if (libbyMatch) {
         libbyId = libbyMatch.libbyId || null;
-        coverUrl = libbyMatch.coverUrl || null;
+        if (!coverUrl && libbyMatch.coverUrl) {
+          coverUrl = libbyMatch.coverUrl;
+        }
         verifiedInHebrew = true;
       }
 
@@ -224,7 +242,8 @@ async function computeSeriesLookup(
         }
       }
 
-      let finalPages = pages;
+      // Zero AI guessing for pages: deterministic Open Library print pages only
+      let finalPages: number | null = null;
       if (englishTitle && (!coverUrl || !isHebrewOriginal)) {
         try {
           const [appleCover, olInfo] = await Promise.all([
@@ -255,7 +274,9 @@ async function computeSeriesLookup(
         coverUrl,
         libbyId,
         verifiedInHebrew:
-          pooledLibbyHits.length > 0 || pooledSteiHits.length > 0
+          pooledBooknetHits.length > 0 ||
+          pooledLibbyHits.length > 0 ||
+          pooledSteiHits.length > 0
             ? verifiedInHebrew
             : undefined,
       };
@@ -281,7 +302,7 @@ async function getCrossIsolateSeries(
         if (!res) throw new Error("SERIES_NOT_FOUND");
         return res;
       },
-      ["book-series-v3", cacheKey],
+      ["book-series-v4", cacheKey],
       { revalidate: CACHE_TTL_SEC }
     );
     return await cachedFn();

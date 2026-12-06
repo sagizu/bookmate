@@ -128,6 +128,83 @@ export function scoreSearchRelevance(
   return 0;
 }
 
+const BOOKNET_BUNDLE_OR_DIGITAL_RE =
+  /(?:מהדורה דיגיטלית|ספר דיגיטלי|מארז|סט\s|3\s*ב-?1|2\s*ב-?1|טרילוגיה|אוסף)/i;
+
+/**
+ * Parse Booknet (Tzomet Sfarim — booknet.co.il) Israeli printed catalog HTML
+ * into clean Hebrew book results with direct CDN print covers.
+ * Strictly filters out digital editions and multi-book bundles/box sets.
+ */
+export function parseBooknetHtml(html: string, limit = 8): SearchBookResult[] {
+  const results: SearchBookResult[] = [];
+  const seenIds = new Set<string>();
+  const prodRe =
+    /<a[^>]+href=['"](\/מוצרים\/[^'"]+-(\d{5,14}))['"][^>]*>[\s\S]{0,1200}?<h3[^>]*class="productTitle"[^>]*>([^<]+)<\/h3>/g;
+  let m: RegExpExecArray | null;
+
+  while ((m = prodRe.exec(html)) !== null && results.length < limit) {
+    const productId = m[2];
+    if (!productId || seenIds.has(productId)) continue;
+
+    const rawTitle = decodeHtmlEntities(m[3]).replace(/\s+/g, " ").trim();
+    if (!rawTitle || !/[\u0590-\u05FF]/.test(rawTitle)) continue;
+    if (BOOKNET_BUNDLE_OR_DIGITAL_RE.test(rawTitle)) continue;
+
+    // Clean Booknet's "title \ series N" notation into a readable Hebrew title
+    // e.g. "עוזרת הבית \ עוזרת הבית 1" -> "עוזרת הבית 1"
+    const parts = rawTitle.split(/\s*\\\s*/).map((s) => s.trim()).filter(Boolean);
+    let title = rawTitle;
+    if (parts.length === 2) {
+      const leftNorm = normalizeHebrew(parts[0]);
+      const rightNorm = normalizeHebrew(parts[1]);
+      title = rightNorm.startsWith(leftNorm) ? parts[1] : `${parts[0]} ${parts[1]}`;
+    }
+
+    const after = html.slice(m.index + m[0].length, m.index + m[0].length + 500);
+    const authorM = after.match(/product-author['"][^>]*>([^<]+)</);
+    const author = authorM
+      ? decodeHtmlEntities(authorM[1]).replace(/\u00A0/g, " ").trim()
+      : "";
+
+    seenIds.add(productId);
+    results.push({
+      id: `booknet-${productId}`,
+      title,
+      author,
+      coverUrl: `https://cdn.booknet.co.il/images/site/products/jpg/${productId}.jpg`,
+      source: "steimatzky",
+    });
+  }
+
+  return results;
+}
+
+/**
+ * Search Booknet (Tzomet Sfarim) — primary Israeli printed book catalog for crisp Hebrew covers.
+ */
+export async function searchBooknetHebrew(
+  query: string,
+  limit = 8
+): Promise<SearchBookResult[]> {
+  try {
+    const url = `https://www.booknet.co.il/%D7%97%D7%99%D7%A4%D7%95%D7%A9?q=${encodeURIComponent(query)}`;
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent": USER_AGENT,
+        "Accept-Language": "he-IL,he;q=0.9",
+      },
+      signal: AbortSignal.timeout(4500),
+      next: { revalidate: 600 },
+    });
+    if (!res.ok) return [];
+    const html = await res.text();
+    return parseBooknetHtml(html, limit);
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Parse Steimatzky catalog search HTML into structured Hebrew book results with covers
  */
@@ -794,7 +871,8 @@ export function pickBestCoverCandidate(
 }
 
 /**
- * Search Hebrew catalogs (Steimatzky + optionally Libby Tel Aviv) for a real Hebrew-edition cover.
+ * Search Hebrew printed book catalogs: Booknet (Tzomet Sfarim) as primary Israeli source,
+ * with Steimatzky & Libby as fallbacks.
  */
 export async function findHebrewBookCover(
   title: string,
@@ -802,10 +880,14 @@ export async function findHebrewBookCover(
   options?: { skipLibby?: boolean }
 ): Promise<string | null> {
   try {
-    const [steiHits, libbyHits] = await Promise.all([
+    const [booknetHits, steiHits, libbyHits] = await Promise.all([
+      searchBooknetHebrew(title, 6),
       searchSteimatzkyHebrew(title, 4),
       options?.skipLibby ? Promise.resolve([]) : searchLibbyTelAviv(title, 4),
     ]);
+
+    const bestBooknet = pickBestCoverCandidate(title, author, booknetHits);
+    if (bestBooknet?.coverUrl) return bestBooknet.coverUrl;
 
     const bestStei = pickBestCoverCandidate(title, author, steiHits);
     if (bestStei?.coverUrl) return bestStei.coverUrl;
@@ -931,7 +1013,7 @@ export async function findOpenLibraryBookCover(
 }
 
 const APPLE_NOISE_RE =
-  /\b(summary|study guide|shmoop|box set|complete collection|coloring book|trivia|companion|unofficial|analysis|workbook|myths and symbols)\b/i;
+  /\b(summary|study guide|shmoop|box\s*set|boxed\s*set|complete\s+collection|collection|trilogy|trilogie|sammelband|omnibus|bundle|3\s*in\s*1|2\s*in\s*1|coloring book|trivia|companion|unofficial|analysis|workbook|myths and symbols)\b/i;
 
 function normalizeEnglishForMatch(input: string): string {
   return normalizeHebrew(input)

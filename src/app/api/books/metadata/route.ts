@@ -64,14 +64,13 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
 הקפד לא לבלבל עם ספרים אחרים של אותו סופר/ת!
 
 דוגמאות ייחוס:
-- "עוזרת הבית 1" / פרידה מקפדן -> originalLanguage: "en", hasOfficialEnglishEdition: true, englishTitle: "The Housemaid", englishAuthor: "Freida McFadden", seriesName: "עוזרת הבית", seriesOrder: 1, genre: "מתח ומסתורין", pages: 336
-- "עוזרת הבית 2" / פרידה מקפדן -> originalLanguage: "en", hasOfficialEnglishEdition: true, englishTitle: "The Housemaid's Secret", englishAuthor: "Freida McFadden", seriesName: "עוזרת הבית", seriesOrder: 2, genre: "מתח ומסתורין", pages: 336
-- "שלוש קומות" / אשכול נבו -> originalLanguage: "he", hasOfficialEnglishEdition: true, englishTitle: "Three Floors Up", englishAuthor: "Eshkol Nevo", seriesName: "", seriesOrder: 0, genre: "פרוזה ודרמה", pages: 312
-- "חוכמת הבייגלה" / אילן הייטנר -> originalLanguage: "he", hasOfficialEnglishEdition: false, englishTitle: "", englishAuthor: "", seriesName: "", seriesOrder: 0, genre: "הומור וקליל", pages: 240
+- "עוזרת הבית 1" / פרידה מקפדן -> originalLanguage: "en", hasOfficialEnglishEdition: true, englishTitle: "The Housemaid", englishAuthor: "Freida McFadden", seriesName: "עוזרת הבית", seriesOrder: 1, genre: "מתח ומסתורין"
+- "עוזרת הבית 2" / פרידה מקפדן -> originalLanguage: "en", hasOfficialEnglishEdition: true, englishTitle: "The Housemaid's Secret", englishAuthor: "Freida McFadden", seriesName: "עוזרת הבית", seriesOrder: 2, genre: "מתח ומסתורין"
+- "שלוש קומות" / אשכול נבו -> originalLanguage: "he", hasOfficialEnglishEdition: true, englishTitle: "Three Floors Up", englishAuthor: "Eshkol Nevo", seriesName: "", seriesOrder: 0, genre: "פרוזה ודרמה"
+- "חוכמת הבייגלה" / אילן הייטנר -> originalLanguage: "he", hasOfficialEnglishEdition: false, englishTitle: "", englishAuthor: "", seriesName: "", seriesOrder: 0, genre: "הומור וקליל"
 
 כללי פלט:
 - genre: בחר בדיוק אחד מתוך: ${BOOK_GENRES.join(" | ")}
-- pages: מספר העמודים הרשמי של המהדורה המודפסת הרגילה בעברית (כריכה רכה/קשה — לא מהדורה דיגיטלית ב"עברית" או "ליבי"). אם אינך יודע בוודאות את מספר העמודים של הספר המודפס, החזר 0 — אל תנחש!
 - originalLanguage: "he" / "en" / "other"
 - hasOfficialEnglishEdition: true רק אם הספר יצא רשמית באנגלית (מקור אנגלי או תרגום אנגלי רשמי). לעולם אל תמציא תרגום מילולי!
 - englishTitle: השם הרשמי באנגלית (ללא מספר סדרה מיותר כמו " 1"), או "" אם hasOfficialEnglishEdition=false
@@ -94,7 +93,6 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
               type: Type.OBJECT,
               properties: {
                 genre: { type: Type.STRING },
-                pages: { type: Type.INTEGER },
                 originalLanguage: { type: Type.STRING },
                 hasOfficialEnglishEdition: { type: Type.BOOLEAN },
                 englishTitle: { type: Type.STRING },
@@ -104,7 +102,6 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
               },
               required: [
                 "genre",
-                "pages",
                 "originalLanguage",
                 "hasOfficialEnglishEdition",
                 "englishTitle",
@@ -128,7 +125,6 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
   const jsonMatch = rawText.match(/\{[\s\S]*\}/);
   const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : "{}") as {
     genre?: string;
-    pages?: number;
     originalLanguage?: string;
     hasOfficialEnglishEdition?: boolean;
     englishTitle?: string;
@@ -136,14 +132,6 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
     seriesName?: string;
     seriesOrder?: number;
   };
-
-  const pages =
-    typeof parsed.pages === "number" &&
-    Number.isFinite(parsed.pages) &&
-    parsed.pages >= 10 &&
-    parsed.pages <= 10000
-      ? Math.round(parsed.pages)
-      : null;
 
   const isHebrewOriginal = parsed.originalLanguage === "he";
   const isHebrewWithoutEnglish =
@@ -192,8 +180,8 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
     ? cachedCoverUrl
     : parallelHebrewCover || appleCover || olInfo.coverUrl;
 
-  const finalPages =
-    !isHebrewOriginal && olInfo.printPages !== null ? olInfo.printPages : pages;
+  // Zero AI guessing for pages: only return deterministic printed edition pages from Open Library
+  const finalPages = !isHebrewOriginal ? olInfo.printPages : null;
 
   return {
     genre: mapGenreTextToCanonical(parsed.genre),
@@ -238,7 +226,7 @@ async function getCrossIsolateMetadata(
         }
         return result;
       },
-      ["book-metadata-v3", cacheKey, skipCover ? "nocover" : "full"],
+      ["book-metadata-v4", cacheKey, skipCover ? "nocover" : "full"],
       { revalidate: CACHE_TTL_SEC }
     );
     return await cachedFn();
