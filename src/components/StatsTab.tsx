@@ -7,8 +7,10 @@ import {
   Calendar,
   FileText,
   Flame,
+  Image as ImageIcon,
   Layers,
   Library,
+  Loader2,
   Plus,
   Share2,
   Star,
@@ -17,6 +19,8 @@ import {
   UserCheck,
 } from "lucide-react";
 import { BookCover } from "@/components/BookCover";
+import { generateWrappedCardBlob, shareOrDownloadCard } from "@/lib/share-card";
+import { buildSharedShelfUrl } from "@/lib/shelf-share";
 import { computeReadingStats, HEBREW_MONTHS_SHORT } from "@/lib/stats";
 import type { Book } from "@/types/book";
 
@@ -50,6 +54,7 @@ export function StatsTab({
     String(cloudAnnualGoal ?? 12)
   );
   const [editingGoal, setEditingGoal] = useState(false);
+  const [exportingCard, setExportingCard] = useState(false);
 
   useEffect(() => {
     if (
@@ -110,6 +115,59 @@ export function StatsTab({
     Math.round((stats.booksReadCount / Math.max(1, annualGoal)) * 100)
   );
 
+  const handleShareWrappedCard = async () => {
+    if (exportingCard) return;
+    setExportingCard(true);
+    const periodLabel =
+      selectedYear === "all" ? "בכל הזמנים" : `בשנת ${selectedYear}`;
+    try {
+      const blob = await generateWrappedCardBlob(stats, periodLabel, userName);
+      const res = await shareOrDownloadCard(
+        blob,
+        `bookmate-wrapped-${selectedYear}.png`,
+        "סיכום הקריאה שלי ב-BookMate",
+        `סיכום הקריאה שלי ב-BookMate (${periodLabel}) 📚✨ https://bookmate-il.vercel.app`
+      );
+      if (res === "downloaded") {
+        onNotify("כרטיס ה-Wrapped הורד כתמונה — מוכן לסטורי או לוואטסאפ!");
+      }
+    } catch {
+      onNotify("לא הצלחנו ליצור כרטיס תמונה כרגע.");
+    } finally {
+      setExportingCard(false);
+    }
+  };
+
+  const handleShareTopShelf = async () => {
+    const origin =
+      typeof window !== "undefined"
+        ? window.location.origin
+        : "https://bookmate-il.vercel.app";
+    const url = buildSharedShelfUrl(origin, userName || "קורא ב-BookMate", books);
+    if (!url) {
+      onNotify("יש להוסיף לפחות ספר אחד שנקרא כדי לשתף את המדף המומלץ.");
+      return;
+    }
+    try {
+      if (typeof navigator !== "undefined" && navigator.share) {
+        await navigator.share({
+          title: "המדף המומלץ שלי ב-BookMate",
+          text: "הנה הספרים שהכי אהבתי לאחרונה ב-BookMate 📚",
+          url,
+        });
+        return;
+      }
+    } catch (err) {
+      if ((err as Error)?.name === "AbortError") return;
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      onNotify("קישור ל'מדף המומלץ שלי' הועתק! אפשר לשלוח לחברים 📲");
+    } catch {
+      window.prompt("העתיקו את הקישור למדף המומלץ:", url);
+    }
+  };
+
   const handleShareSummary = async () => {
     const periodLabel =
       selectedYear === "all" ? "בכל הזמנים" : `בשנת ${selectedYear}`;
@@ -163,15 +221,42 @@ export function StatsTab({
               סיכום קריאה, עמודים, ז&apos;אנרים ותובנות אישיות
             </p>
           </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={exportingCard}
+              onClick={handleShareWrappedCard}
+              title="יצירת כרטיס תמונה (Wrapped) לסטורי ווואטסאפ"
+              className="px-2.5 py-2 rounded-xl bg-[#B85038] hover:bg-[#973D28] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
+            >
+              {exportingCard ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <ImageIcon className="w-3.5 h-3.5" />
+              )}
+              כרטיס
+            </button>
+            <button
+              type="button"
+              onClick={handleShareSummary}
+              className="px-2.5 py-2 rounded-xl bg-white border border-[#EAE1D4] hover:bg-[#FAF7F2] text-xs font-semibold text-[#B85038] inline-flex items-center gap-1.5"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              טקסט
+            </button>
+          </div>
+        </div>
+
+        {stats.booksReadCount > 0 && (
           <button
             type="button"
-            onClick={handleShareSummary}
-            className="px-3 py-2 rounded-xl bg-white border border-[#EAE1D4] hover:bg-[#FAF7F2] text-xs font-semibold text-[#B85038] inline-flex items-center gap-1.5 shrink-0"
+            onClick={handleShareTopShelf}
+            className="w-full h-9 rounded-xl bg-white/90 hover:bg-white border border-[#E5DACB] text-xs font-semibold text-[#285D4D] flex items-center justify-center gap-1.5 transition-colors"
           >
             <Share2 className="w-3.5 h-3.5" />
-            שיתוף סיכום
+            שיתוף קישור ל&ldquo;מדף המומלץ שלי&rdquo; (קריאה בלבד)
           </button>
-        </div>
+        )}
 
         {/* Year Pills */}
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">

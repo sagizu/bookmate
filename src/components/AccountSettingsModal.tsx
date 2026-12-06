@@ -23,6 +23,7 @@ interface AccountSettingsModalProps {
   libbyLibraryKey: string;
   onChangeLibbyLibraryKey: (key: string) => Promise<void>;
   onOpenImport: () => void;
+  onShareTopShelf?: () => Promise<void>;
   onClose: () => void;
   onSignOut: () => Promise<void>;
   onUpgradeToGoogle: () => Promise<void>;
@@ -43,6 +44,7 @@ export function AccountSettingsModal({
   libbyLibraryKey,
   onChangeLibbyLibraryKey,
   onOpenImport,
+  onShareTopShelf,
   onClose,
   onSignOut,
   onUpgradeToGoogle,
@@ -281,24 +283,36 @@ export function AccountSettingsModal({
             </div>
           </div>
 
-          {/* Share App with Friends */}
-          <div className="bg-white rounded-2xl p-4 border border-[#EAE1D4] flex items-center justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-bold text-[#231F1D]">
-                שיתוף BookMate עם חברים
-              </h3>
-              <p className="text-xs text-[#6C6259] mt-0.5">
-                ספרייה פרטית נפרדת לכל חשבון (עם Google או במצב אורח).
-              </p>
+          {/* Share App & Top Shelf with Friends */}
+          <div className="bg-white rounded-2xl p-4 border border-[#EAE1D4] space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-[#231F1D]">
+                  שיתוף BookMate עם חברים
+                </h3>
+                <p className="text-xs text-[#6C6259] mt-0.5">
+                  ספרייה פרטית נפרדת לכל חשבון (עם Google או במצב אורח).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onShareApp}
+                className="px-3.5 py-2.5 rounded-xl bg-[#B85038] hover:bg-[#973D28] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                שיתוף
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={onShareApp}
-              className="px-3.5 py-2.5 rounded-xl bg-[#B85038] hover:bg-[#973D28] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
-            >
-              <Share2 className="w-3.5 h-3.5" />
-              שיתוף
-            </button>
+            {onShareTopShelf && bookCount > 0 && (
+              <button
+                type="button"
+                onClick={onShareTopShelf}
+                className="w-full h-9 rounded-xl bg-[#FAF7F2] hover:bg-[#EFE7DA] border border-[#DED3C3] text-[#285D4D] text-xs font-semibold flex items-center justify-center gap-1.5"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                שיתוף קישור ל&ldquo;מדף המומלץ שלי&rdquo;
+              </button>
+            )}
           </div>
 
           {/* PWA Install Tip */}

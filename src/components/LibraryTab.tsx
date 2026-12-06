@@ -41,6 +41,7 @@ interface LibraryTabProps {
   onEditBook: (book: Book) => void;
   onQuickStatusChange?: (book: Book, nextStatus: BookStatus) => Promise<void>;
   onFillSeriesCovers?: (books: Book[]) => Promise<void>;
+  onBulkEnrichBooks?: (books: Book[]) => Promise<void>;
   onGoToRecommend: () => void;
 }
 
@@ -83,6 +84,7 @@ export function LibraryTab({
   onEditBook,
   onQuickStatusChange,
   onFillSeriesCovers,
+  onBulkEnrichBooks,
   onGoToRecommend,
 }: LibraryTabProps) {
   const [statusFilter, setStatusFilter] = useState<BookStatus | "all">("all");
@@ -93,6 +95,13 @@ export function LibraryTab({
   const [expandedSeries, setExpandedSeries] = useState<Set<string>>(new Set());
   const [fillingSeriesKey, setFillingSeriesKey] = useState<string | null>(null);
   const [updatingBookId, setUpdatingBookId] = useState<string | null>(null);
+  const [bulkEnriching, setBulkEnriching] = useState(false);
+  const [enrichBannerDismissed, setEnrichBannerDismissed] = useState(false);
+
+  const incompleteBooks = useMemo(
+    () => books.filter((b) => !b.coverUrl || !b.genre),
+    [books]
+  );
 
   const stats = useMemo(() => {
     const readBooks = books.filter((b) => b.status === "read");
@@ -496,6 +505,66 @@ export function LibraryTab({
           <p className="text-[11px] text-[#6C6259]">רוצה לקרוא</p>
         </button>
       </div>
+
+      {/* Optional Bulk Enrichment Banner (especially helpful right after Goodreads/list import) */}
+      {onBulkEnrichBooks &&
+        !loading &&
+        !enrichBannerDismissed &&
+        incompleteBooks.length >= 2 && (
+          <div className="bg-white rounded-2xl p-3 border border-[#EAE1D4] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+            <div className="flex items-start justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <Sparkles className="w-4 h-4 text-[#B85038] shrink-0" />
+                <p className="text-xs text-[#3B332E]">
+                  ל-<strong>{incompleteBooks.length}</strong> ספרים חסרה כריכה או ז&apos;אנר — אפשר להשלים אוטומטית.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="הסתרת הודעה"
+                onClick={() => setEnrichBannerDismissed(true)}
+                className="p-1 text-[#9B8F82] hover:text-[#231F1D] shrink-0 sm:hidden"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={bulkEnriching}
+                onClick={async () => {
+                  setBulkEnriching(true);
+                  try {
+                    await onBulkEnrichBooks(incompleteBooks.slice(0, 10));
+                  } finally {
+                    setBulkEnriching(false);
+                  }
+                }}
+                className="w-full sm:w-auto h-9 px-3 rounded-xl bg-[#B85038]/12 hover:bg-[#B85038]/20 text-[#973D28] text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+              >
+                {bulkEnriching ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    משלים פרטים...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3.5 h-3.5" />
+                    השלמה אוטומטית ({Math.min(10, incompleteBooks.length)})
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                aria-label="הסתרת הודעה"
+                onClick={() => setEnrichBannerDismissed(true)}
+                className="hidden sm:flex p-1.5 text-[#9B8F82] hover:text-[#231F1D]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
 
       {/* Filter & Search Bar */}
       <div className="space-y-2.5">

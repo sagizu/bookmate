@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { LibraryTab } from "@/components/LibraryTab";
 import { auth, googleProvider } from "@/lib/firebase";
+import { buildSharedShelfUrl } from "@/lib/shelf-share";
 import {
   createBook,
   createBooksBatch,
@@ -107,6 +108,10 @@ export function BookMateApp() {
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingBook, setEditingBook] = useState<Book | null>(null);
+  const [prefillBook, setPrefillBook] = useState<{
+    title: string;
+    author?: string;
+  } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [cloudAnnualGoal, setCloudAnnualGoal] = useState<number | null>(null);
@@ -204,6 +209,26 @@ export function BookMateApp() {
     };
   }, [user, reloadTick]);
 
+  // Handle 1-tap Deep Link (?addTitle=...&addAuthor=...) once signed in
+  useEffect(() => {
+    if (!user || typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const addTitle = params.get("addTitle")?.trim().slice(0, 150) || "";
+    const addAuthor = params.get("addAuthor")?.trim().slice(0, 120) || "";
+    if (!addTitle) return;
+
+    setEditingBook(null);
+    setPrefillBook({ title: addTitle, author: addAuthor || undefined });
+    setFormOpen(true);
+
+    // Clean deep-link params from URL so refreshing doesn't re-open the modal
+    params.delete("addTitle");
+    params.delete("addAuthor");
+    const nextSearch = params.toString();
+    const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}`;
+    window.history.replaceState({}, "", cleanUrl);
+  }, [user]);
+
   const handleGoogleSignIn = async () => {
     setSigningIn("google");
     setAuthError(null);
@@ -298,7 +323,10 @@ export function BookMateApp() {
     }
   };
 
-  const handleCloseForm = useCallback(() => setFormOpen(false), []);
+  const handleCloseForm = useCallback(() => {
+    setFormOpen(false);
+    setPrefillBook(null);
+  }, []);
   const handleCloseSettings = useCallback(() => setSettingsOpen(false), []);
   const handleCloseImport = useCallback(() => setImportOpen(false), []);
   const getIdToken = useCallback(
@@ -475,6 +503,123 @@ export function BookMateApp() {
         ? `הושלמו ${filled} כריכות לסדרה!`
         : "לא נמצאו כריכות נוספות כרגע — אפשר לנסות שוב בעוד רגע."
     );
+  };
+
+  const handleShareTopShelf = async () => {
+    const origin =
+      typeof window !== "undefined"
+        ? window.location.origin
+        : "https://bookmate-il.vercel.app";
+    const ownerName =
+      user && !user.isAnonymous ? user.displayName || user.email || "" : "";
+    const url = buildSharedShelfUrl(origin, ownerName, myBooks);
+    if (!url) {
+      showToast("יש להוסיף לפחות ספר אחד שנקרא כדי לשתף את המדף המומלץ.");
+      return;
+    }
+    try {
+      if (typeof navigator !== "undefined" && navigator.share) {
+        await navigator.share({
+          title: "המדף המומלץ שלי ב-BookMate",
+          text: "הנה הספרים שהכי אהבתי ב-BookMate 📚",
+          url,
+        });
+        return;
+      }
+    } catch (err) {
+      if ((err as Error)?.name === "AbortError") return;
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast("קישור ל'מדף המומלץ שלי' הועתק! אפשר לשלוח לחברים 📲");
+    } catch {
+      window.prompt("העתיקו את הקישור למדף המומלץ:", url);
+    }
+  };
+
+  const handleBulkEnrichBooks = async (targets: Book[]) => {
+    if (!user || targets.length === 0) return;
+    const token = await user.getIdToken();
+    let updated = 0;
+
+    // Gentle batches of 2 to respect free-tier rate limits
+    for (let i = 0; i < targets.length; i += 2) {
+      const chunk = targets.slice(i, i + 2);
+      await Promise.all(
+        chunk.map(async (book) => {
+          try {
+            const params = new URLSearchParams({ title: book.title });
+            if (book.author) params.set("author", book.author);
+            if (book.coverUrl) params.set("skipCover", "1");
+            const res = await fetch(`/api/books/metadata?${params.toString()}`, {
+              cache: "no-store",
+              headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+            });
+            if (!res.ok) return;
+            const data = (await res.json()) as {
+              coverUrl?: string | null;
+              genre?: string | null;
+              pages?: number | null;
+              englishTitle?: string | null;
+              englishAuthor?: string | null;
+              seriesName?: string | null;
+              seriesOrder?: number | null;
+            };
+            const patch: Partial<BookWriteInput> = {};
+            if (!book.coverUrl && data.coverUrl) patch.coverUrl = data.coverUrl;
+            if (!book.genre && data.genre) patch.genre = data.genre;
+            if (!book.pages && data.pages) patch.pages = data.pages;
+            if (!book.englishTitle && data.englishTitle)
+              patch.englishTitle = data.englishTitle;
+            if (!book.englishAuthor && data.englishAuthor)
+              patch.englishAuthor = data.englishAuthor;
+            if (!book.seriesName && data.seriesName) {
+              patch.seriesName = data.seriesName;
+              if (data.seriesOrder) patch.seriesOrder = data.seriesOrder;
+            }
+            if (Object.keys(patch).length > 0) {
+              await patchBook(user.uid, book.id, patch);
+              updated++;
+            }
+          } catch {
+            // Skip individual book errors gracefully
+          }
+        })
+      );
+    }
+
+    showToast(
+      updated > 0
+        ? `הושלמו פרטים וכריכות עבור ${updated} ספרים!`
+        : "לא נמצאו פרטים חדשים להשלמה כרגע."
+    );
+  };
+
+  const handleMarkRecommendationRead = async (rec: RecommendationItem) => {
+    if (!user) return;
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
+      2,
+      "0"
+    )}-${String(now.getDate()).padStart(2, "0")}`;
+    await createBook(user.uid, {
+      title: rec.title,
+      author: rec.author,
+      genre: rec.genre || null,
+      pages: null,
+      englishTitle: rec.englishTitle || null,
+      englishAuthor: rec.englishAuthor || null,
+      seriesName: rec.seriesName || null,
+      seriesOrder: rec.seriesOrder || null,
+      coverUrl: rec.coverUrl,
+      rating: null,
+      status: "read",
+      notes: "",
+      source: rec.libby.found ? "libby" : "evrit",
+      libbyId: rec.libby.libbyId,
+      finishedAt: today,
+    });
+    showToast(`"${rec.title}" נוסף ל'קראתי' — אפשר לדרג אותו בספרייה!`);
   };
 
   const handleSaveRecommendation = async (rec: RecommendationItem) => {
@@ -721,6 +866,7 @@ export function BookMateApp() {
             }}
             onQuickStatusChange={handleQuickStatusChange}
             onFillSeriesCovers={handleFillSeriesCovers}
+            onBulkEnrichBooks={handleBulkEnrichBooks}
             onGoToRecommend={() => setActiveTab("recommend")}
           />
         ) : activeTab === "recommend" ? (
@@ -730,6 +876,7 @@ export function BookMateApp() {
             libbyLibraryKey={libbyLibraryKey}
             getIdToken={getIdToken}
             onSaveWantToRead={handleSaveRecommendation}
+            onMarkAlreadyRead={handleMarkRecommendationRead}
             onStartReadingBook={(book) =>
               handleQuickStatusChange(book, "reading")
             }
@@ -825,12 +972,14 @@ export function BookMateApp() {
         <BookFormModal
           open={formOpen}
           editingBook={editingBook}
+          prefillBook={prefillBook}
           existingBooks={myBooks}
           getIdToken={getIdToken}
           onClose={handleCloseForm}
           onSave={handleSaveBook}
           onSaveSeries={handleSaveSeries}
           onDelete={handleDeleteBook}
+          onNotify={showToast}
         />
       )}
 
@@ -844,6 +993,7 @@ export function BookMateApp() {
           libbyLibraryKey={libbyLibraryKey}
           onChangeLibbyLibraryKey={handleChangeLibbyLibraryKey}
           onOpenImport={() => setImportOpen(true)}
+          onShareTopShelf={handleShareTopShelf}
           onClose={handleCloseSettings}
           onSignOut={handleSignOut}
           onUpgradeToGoogle={handleUpgradeGuestToGoogle}

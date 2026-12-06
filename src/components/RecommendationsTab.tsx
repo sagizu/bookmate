@@ -38,6 +38,7 @@ interface RecommendationsTabProps {
   libbyLibraryKey?: string;
   getIdToken: () => Promise<string>;
   onSaveWantToRead: (item: RecommendationItem) => Promise<void>;
+  onMarkAlreadyRead?: (item: RecommendationItem) => Promise<void>;
   onStartReadingBook?: (book: Book) => Promise<void>;
   onDismissItem: (item: RecommendationItem) => Promise<void>;
 }
@@ -48,12 +49,14 @@ export function RecommendationsTab({
   libbyLibraryKey = "telaviv",
   getIdToken,
   onSaveWantToRead,
+  onMarkAlreadyRead,
   onStartReadingBook,
   onDismissItem,
 }: RecommendationsTabProps) {
   const [mode, setMode] = useState<RecommendMode>("discover");
   const [selectedMood, setSelectedMood] = useState<MoodOption>(MOOD_OPTIONS[0]);
   const [customNote, setCustomNote] = useState("");
+  const [onlyLibbyAvailable, setOnlyLibbyAvailable] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [recommendations, setRecommendations] = useState<RecommendationItem[]>(
@@ -216,6 +219,7 @@ export function RecommendationsTab({
 
       const nextRecs = data.recommendations || [];
       setRecommendations(nextRecs);
+      setOnlyLibbyAvailable(false);
       setLastResultMode(activeMode);
       setModelUsed(data.modelUsed || null);
       setSavedTitles(new Set());
@@ -513,23 +517,47 @@ export function RecommendationsTab({
       )}
 
       {/* Recommendation Cards */}
-      {!loading && recommendations.length > 0 && (
+      {!loading && recommendations.length > 0 && (() => {
+        const libbyAvailableCount = recommendations.filter(
+          (r) => r.libby.found && r.libby.isAvailable
+        ).length;
+        const visibleRecs = onlyLibbyAvailable
+          ? recommendations.filter((r) => r.libby.found && r.libby.isAvailable)
+          : recommendations;
+
+        return (
         <div className="space-y-3.5">
-          <div className="flex items-center justify-between px-1">
+          <div className="flex items-center justify-between gap-2 px-1 flex-wrap">
             <p className="text-xs font-semibold text-[#6C6259]">
-              נמצאו {recommendations.length} המלצות מותאמות עבורך
+              נמצאו {visibleRecs.length} המלצות מותאמות עבורך
             </p>
-            <button
-              type="button"
-              onClick={() => handleRecommend(undefined, true)}
-              className="text-xs font-semibold text-[#B85038] inline-flex items-center gap-1 hover:underline"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              רענון המלצות
-            </button>
+            <div className="flex items-center gap-2">
+              {libbyAvailableCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setOnlyLibbyAvailable((v) => !v)}
+                  className={`text-[11px] font-semibold px-2.5 py-1 rounded-full border transition-colors inline-flex items-center gap-1 ${
+                    onlyLibbyAvailable
+                      ? "bg-[#285D4D] text-white border-[#285D4D]"
+                      : "bg-white text-[#285D4D] border-[#285D4D]/30 hover:bg-[#285D4D]/10"
+                  }`}
+                >
+                  <CheckCircle2 className="w-3 h-3" />
+                  זמין עכשיו בליבי ({libbyAvailableCount})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => handleRecommend(undefined, true)}
+                className="text-xs font-semibold text-[#B85038] inline-flex items-center gap-1 hover:underline"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                רענון
+              </button>
+            </div>
           </div>
 
-          {recommendations.map((rec) => {
+          {visibleRecs.map((rec) => {
             const normRecTitle = normalizeHebrew(rec.title);
             const matchedLibraryBook =
               lastResultMode === "tbr"
@@ -635,12 +663,21 @@ export function RecommendationsTab({
                     {rec.vibeTags && rec.vibeTags.length > 0 && (
                       <div className="flex items-center gap-1 flex-wrap pt-1">
                         {rec.vibeTags.map((tag) => (
-                          <span
+                          <button
                             key={tag}
-                            className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#F4EFE7] text-[#524942]"
+                            type="button"
+                            onClick={() => {
+                              setCustomNote(tag);
+                              sessionSeenRef.current = [];
+                              if (typeof window !== "undefined") {
+                                window.scrollTo({ top: 0, behavior: "smooth" });
+                              }
+                            }}
+                            title={`חיפוש המלצות נוספות בסגנון "${tag}"`}
+                            className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#F4EFE7] hover:bg-[#B85038]/12 hover:text-[#973D28] text-[#524942] transition-colors"
                           >
                             #{tag}
-                          </span>
+                          </button>
                         ))}
                       </div>
                     )}
@@ -779,10 +816,30 @@ export function RecommendationsTab({
                         )}
                       </button>
 
+                      {onMarkAlreadyRead && !isSaved && (
+                        <button
+                          type="button"
+                          disabled={isSavingThis}
+                          onClick={async () => {
+                            setSavingTitle(rec.title);
+                            try {
+                              await onMarkAlreadyRead(rec);
+                              setSavedTitles((prev) => new Set(prev).add(rec.title));
+                            } finally {
+                              setSavingTitle(null);
+                            }
+                          }}
+                          className="h-9 px-2.5 rounded-xl bg-white hover:bg-[#FAF7F2] text-[#285D4D] border border-[#285D4D]/25 text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          כבר קראתי
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={() => handleDismiss(rec)}
-                        className="h-9 px-3 rounded-xl bg-white hover:bg-stone-100 text-[#6C6259] border border-[#EAE1D4] text-xs font-medium inline-flex items-center gap-1"
+                        className="h-9 px-2.5 rounded-xl bg-white hover:bg-stone-100 text-[#6C6259] border border-[#EAE1D4] text-xs font-medium inline-flex items-center gap-1 shrink-0"
                       >
                         <ThumbsDown className="w-3.5 h-3.5" />
                         לא מעניין
@@ -800,7 +857,8 @@ export function RecommendationsTab({
             </p>
           )}
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

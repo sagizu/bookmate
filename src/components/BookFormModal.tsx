@@ -10,6 +10,7 @@ import {
   Loader2,
   Plus,
   Search,
+  Share2,
   Sparkles,
   Star,
   Tag,
@@ -22,6 +23,8 @@ import {
   buildGoodreadsUrl,
   isBookAlreadyInLibrary,
 } from "@/lib/book-urls";
+import { generateBookRecCardBlob, shareOrDownloadCard } from "@/lib/share-card";
+import { buildAddBookDeepLink } from "@/lib/shelf-share";
 import type { BookWriteInput } from "@/lib/firestore-client";
 import {
   BOOK_GENRES,
@@ -35,12 +38,14 @@ import {
 interface BookFormModalProps {
   open: boolean;
   editingBook: Book | null;
+  prefillBook?: { title: string; author?: string } | null;
   existingBooks: Book[];
   getIdToken: () => Promise<string>;
   onClose: () => void;
   onSave: (data: BookWriteInput, existingId?: string) => Promise<void>;
   onSaveSeries: (books: BookWriteInput[]) => Promise<void>;
   onDelete?: (bookId: string) => Promise<void>;
+  onNotify?: (msg: string) => void;
 }
 
 const STATUS_OPTIONS: Array<{ value: BookStatus; label: string; short: string }> = [
@@ -89,12 +94,14 @@ function getLocalDateString(): string {
 export function BookFormModal({
   open,
   editingBook,
+  prefillBook,
   existingBooks,
   getIdToken,
   onClose,
   onSave,
   onSaveSeries,
   onDelete,
+  onNotify,
 }: BookFormModalProps) {
   const [mode, setMode] = useState<"single" | "series">("single");
 
@@ -139,6 +146,7 @@ export function BookFormModal({
 
   // Shared action state
   const [saving, setSaving] = useState(false);
+  const [sharingCard, setSharingCard] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -211,8 +219,10 @@ export function BookFormModal({
       setFinishedAt(editingBook.finishedAt || "");
     } else {
       setMode("single");
-      setTitle("");
-      setAuthor("");
+      const initTitle = prefillBook?.title?.trim() || "";
+      const initAuthor = prefillBook?.author?.trim() || "";
+      setTitle(initTitle);
+      setAuthor(initAuthor);
       setGenre(null);
       setPages("");
       setEnglishTitle(null);
@@ -221,7 +231,7 @@ export function BookFormModal({
       setSeriesOrder("");
       setCoverUrl(null);
       setRating(null);
-      setStatus("read");
+      setStatus(initTitle ? "want_to_read" : "read");
       setSource("evrit");
       setLibbyId(null);
       setNotes("");
@@ -234,8 +244,12 @@ export function BookFormModal({
       setSeriesDraftGenre(null);
       setSeriesDraftSource("evrit");
       setSeriesItems([]);
+
+      if (initTitle) {
+        void detectMetadataInBackground(initTitle, initAuthor, false, false, false);
+      }
     }
-  }, [open, editingBook]);
+  }, [open, editingBook, prefillBook]);
 
   // Auto-reset 2-tap delete confirm after 3.5s
   useEffect(() => {
@@ -677,6 +691,32 @@ export function BookFormModal({
     } finally {
       setDeleting(false);
       setConfirmDelete(false);
+    }
+  };
+
+  const handleShareBookCard = async () => {
+    if (!editingBook || sharingCard) return;
+    setSharingCard(true);
+    try {
+      const origin =
+        typeof window !== "undefined"
+          ? window.location.origin
+          : "https://bookmate-il.vercel.app";
+      const deepLink = buildAddBookDeepLink(origin, editingBook.title, editingBook.author);
+      const blob = await generateBookRecCardBlob(editingBook);
+      const result = await shareOrDownloadCard(
+        blob,
+        `bookmate-${editingBook.title.slice(0, 24)}.png`,
+        `המלצת ספר: ${editingBook.title}`,
+        `ממליץ על "${editingBook.title}"${editingBook.author ? ` מאת ${editingBook.author}` : ""}${editingBook.rating ? ` (${editingBook.rating}/10 ★)` : ""} — לשמירה בלחיצה ב-BookMate:\n${deepLink}`
+      );
+      if (result === "downloaded") {
+        onNotify?.("כרטיס ההמלצה הורד כתמונה — אפשר לשלוח בוואטסאפ או בסטורי!");
+      }
+    } catch {
+      onNotify?.("לא הצלחנו ליצור כרטיס תמונה כרגע.");
+    } finally {
+      setSharingCard(false);
     }
   };
 
@@ -1176,6 +1216,23 @@ export function BookFormModal({
                 )}
                 {editingBook ? "שמירת שינויים" : "הוספה לספרייה"}
               </button>
+
+              {editingBook && (
+                <button
+                  type="button"
+                  onClick={handleShareBookCard}
+                  disabled={saving || deleting || sharingCard}
+                  aria-label="שיתוף כרטיס המלצה"
+                  title="שיתוף כרטיס המלצה (תמונה + קישור)"
+                  className="h-12 w-12 rounded-2xl bg-[#FAF7F2] hover:bg-[#EFE7DA] text-[#B85038] border border-[#DED3C3] flex items-center justify-center shrink-0 disabled:opacity-60"
+                >
+                  {sharingCard ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Share2 className="w-4 h-4" />
+                  )}
+                </button>
+              )}
 
               {editingBook && onDelete && (
                 <button
