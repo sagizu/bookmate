@@ -922,7 +922,7 @@ export async function findGoogleBooksHebrewPages(
     const query = cleanAuthor ? `${cleanTitle} ${cleanAuthor}` : cleanTitle;
     const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(
       query
-    )}&maxResults=6&printType=books&key=${encodeURIComponent(apiKey)}`;
+    )}&langRestrict=iw&maxResults=6&printType=books&key=${encodeURIComponent(apiKey)}`;
     const res = await fetch(url, {
       headers: { "User-Agent": "BookMateApp/1.0", Accept: "application/json" },
       signal: AbortSignal.timeout(4000),
@@ -983,6 +983,89 @@ export async function findGoogleBooksHebrewPages(
     }
 
     return best?.pages ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Deterministic English printed-edition page count fallback via Google Books API (`langRestrict=en`).
+ * Strictly rejects box sets, bundles, summaries, and mismatched titles/authors.
+ */
+export async function findGoogleBooksEnglishPages(
+  englishTitle?: string | null,
+  englishAuthor?: string | null
+): Promise<number | null> {
+  const apiKey = process.env.GOOGLE_BOOKS_API_KEY?.trim();
+  const cleanTitle = (englishTitle || "").trim();
+  if (!apiKey || cleanTitle.length < 2) return null;
+
+  try {
+    const cleanAuthor = (englishAuthor || "").trim();
+    const query = cleanAuthor ? `${cleanTitle} ${cleanAuthor}` : cleanTitle;
+    const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(
+      query
+    )}&langRestrict=en&maxResults=6&printType=books&key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(url, {
+      headers: { "User-Agent": "BookMateApp/1.0", Accept: "application/json" },
+      signal: AbortSignal.timeout(4000),
+      next: { revalidate: 86400 },
+    });
+    if (!res.ok) return null;
+
+    const data = (await res.json()) as {
+      items?: Array<{
+        volumeInfo?: {
+          title?: string;
+          authors?: string[];
+          pageCount?: number;
+        };
+      }>;
+    };
+
+    const targetNorm = normalizeEnglishForMatch(cleanTitle);
+    const targetWords = targetNorm.split(" ").filter((w) => w.length > 1);
+    const authorLast =
+      normalizeHebrew(cleanAuthor).split(" ").filter(Boolean).pop() || "";
+
+    for (const item of data.items || []) {
+      const v = item.volumeInfo;
+      if (!v?.title) continue;
+      if (APPLE_NOISE_RE.test(v.title)) continue;
+      const pages =
+        typeof v.pageCount === "number" &&
+        Number.isFinite(v.pageCount) &&
+        v.pageCount >= 20 &&
+        v.pageCount <= 3000
+          ? Math.round(v.pageCount)
+          : null;
+      if (pages === null) continue;
+
+      if (authorLast.length >= 3 && Array.isArray(v.authors) && v.authors.length > 0) {
+        const joined = normalizeHebrew(v.authors.join(" "));
+        if (joined && !joined.includes(authorLast)) continue;
+      }
+
+      const primary = v.title.split(/\s*(?::|\(|—|–|\s-\s)\s*/)[0] || v.title;
+      const candPrimary = normalizeEnglishForMatch(primary);
+      const candFull = normalizeEnglishForMatch(v.title);
+      if (candPrimary === targetNorm || candFull === targetNorm) {
+        return pages;
+      }
+      if (targetWords.length > 0) {
+        const candWords = candPrimary.split(" ").filter((w) => w.length > 1);
+        const candSet = new Set(candWords);
+        const matched = targetWords.filter((w) => candSet.has(w)).length;
+        const extra = candWords.filter((w) => !targetWords.includes(w)).length;
+        if (
+          (targetWords.length <= 2 && matched === targetWords.length && extra === 0) ||
+          (targetWords.length > 2 && matched / targetWords.length >= 0.75 && extra <= 1)
+        ) {
+          return pages;
+        }
+      }
+    }
+    return null;
   } catch {
     return null;
   }

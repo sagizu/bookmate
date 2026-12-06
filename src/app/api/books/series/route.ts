@@ -4,6 +4,7 @@ import { GoogleGenAI, Type } from "@google/genai";
 import { verifyFirebaseIdToken } from "@/lib/auth-server";
 import {
   findAppleBooksCover,
+  findGoogleBooksEnglishPages,
   findGoogleBooksHebrewPages,
   findOpenLibraryPrintInfo,
   mapGenreTextToCanonical,
@@ -243,13 +244,16 @@ async function computeSeriesLookup(
         }
       }
 
-      // Zero AI guessing for pages: Google Books Hebrew print edition -> Open Library fallback
+      // Zero AI guessing for pages: Google Books Hebrew -> Google Books English -> Open Library
       let finalPages = await findGoogleBooksHebrewPages(cleanTitle, author);
       if (englishTitle && (!coverUrl || (finalPages === null && !isHebrewOriginal))) {
         try {
-          const [appleCover, olInfo] = await Promise.all([
+          const [appleCover, googleEnPages, olInfo] = await Promise.all([
             !coverUrl
               ? findAppleBooksCover(englishTitle, englishAuthor)
+              : Promise.resolve(null),
+            finalPages === null && !isHebrewOriginal
+              ? findGoogleBooksEnglishPages(englishTitle, englishAuthor)
               : Promise.resolve(null),
             (finalPages === null && !isHebrewOriginal) || !coverUrl
               ? findOpenLibraryPrintInfo(englishTitle, englishAuthor)
@@ -258,8 +262,8 @@ async function computeSeriesLookup(
           if (!coverUrl) {
             coverUrl = appleCover || olInfo.coverUrl;
           }
-          if (finalPages === null && !isHebrewOriginal && olInfo.printPages !== null) {
-            finalPages = olInfo.printPages;
+          if (finalPages === null && !isHebrewOriginal) {
+            finalPages = googleEnPages ?? olInfo.printPages;
           }
         } catch {
           // Best-effort print info & cover fallback
@@ -303,7 +307,7 @@ async function getCrossIsolateSeries(
         if (!res) throw new Error("SERIES_NOT_FOUND");
         return res;
       },
-      ["book-series-v5", cacheKey],
+      ["book-series-v6", cacheKey],
       { revalidate: CACHE_TTL_SEC }
     );
     return await cachedFn();

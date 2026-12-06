@@ -4,6 +4,7 @@ import { GoogleGenAI, Type } from "@google/genai";
 import { verifyFirebaseIdToken } from "@/lib/auth-server";
 import {
   findAppleBooksCover,
+  findGoogleBooksEnglishPages,
   findGoogleBooksHebrewPages,
   findHebrewBookCover,
   findOpenLibraryPrintInfo,
@@ -168,14 +169,17 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
   // (never overrides Hebrew-original books whose English translation may have different pagination),
   // combined in parallel with Apple Books cover lookup when Hebrew cover wasn't found.
   const needEnglishCover = !skipCover && !parallelHebrewCover && Boolean(englishTitle);
-  const needOpenLibraryPrintPages =
+  const needEnglishPrintPages =
     googleHebrewPages === null && !isHebrewOriginal && Boolean(englishTitle);
 
-  const [appleCover, olInfo] = await Promise.all([
+  const [appleCover, googleEnglishPages, olInfo] = await Promise.all([
     needEnglishCover
       ? findAppleBooksCover(englishTitle, englishAuthor)
       : Promise.resolve(null),
-    needOpenLibraryPrintPages || needEnglishCover
+    needEnglishPrintPages
+      ? findGoogleBooksEnglishPages(englishTitle, englishAuthor)
+      : Promise.resolve(null),
+    needEnglishPrintPages || needEnglishCover
       ? findOpenLibraryPrintInfo(englishTitle, englishAuthor)
       : Promise.resolve({ coverUrl: null, printPages: null }),
   ]);
@@ -185,11 +189,12 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
     : parallelHebrewCover || appleCover || olInfo.coverUrl;
 
   // Zero AI guessing for pages:
-  // 1) Official Hebrew printed edition from Google Books API
-  // 2) Fallback: deterministic printed edition from Open Library (for translated books)
+  // 1) Official Hebrew printed edition from Google Books API (langRestrict=iw)
+  // 2) Fallback: Google Books English printed edition -> Open Library (for translated books)
   // 3) Otherwise null (manual entry)
   const finalPages =
-    googleHebrewPages ?? (!isHebrewOriginal ? olInfo.printPages : null);
+    googleHebrewPages ??
+    (!isHebrewOriginal ? googleEnglishPages ?? olInfo.printPages : null);
 
   return {
     genre: mapGenreTextToCanonical(parsed.genre),
@@ -234,7 +239,7 @@ async function getCrossIsolateMetadata(
         }
         return result;
       },
-      ["book-metadata-v5", cacheKey, skipCover ? "nocover" : "full"],
+      ["book-metadata-v6", cacheKey, skipCover ? "nocover" : "full"],
       { revalidate: CACHE_TTL_SEC }
     );
     return await cachedFn();
