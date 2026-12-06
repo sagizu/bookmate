@@ -271,7 +271,7 @@ export async function GET(request: NextRequest) {
     (skipCover || cached.coverChecked || cached.data.coverUrl)
   ) {
     return NextResponse.json(cached.data, {
-      headers: { "Cache-Control": "private, max-age=3600" },
+      headers: { "Cache-Control": "no-store" },
     });
   }
 
@@ -325,7 +325,7 @@ export async function GET(request: NextRequest) {
       });
 
       return NextResponse.json(data, {
-        headers: { "Cache-Control": "private, max-age=3600" },
+        headers: { "Cache-Control": "no-store" },
       });
     }
 

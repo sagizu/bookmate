@@ -329,6 +329,7 @@ export function BookFormModal({
       if (hasCoverAlready) params.set("skipCover", "1");
       const res = await fetch(`/api/books/metadata?${params.toString()}`, {
         signal: ctrl.signal,
+        cache: "no-store",
         headers: token ? { Authorization: `Bearer ${token}` } : undefined,
       });
       if (!res.ok) {
