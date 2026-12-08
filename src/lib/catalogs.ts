@@ -1132,20 +1132,46 @@ export async function findGoogleBooksHebrewPages(
   };
 
   try {
+    const tried = new Set<string>();
+    const tryQuery = async (query: string): Promise<number | null> => {
+      const q = query.trim();
+      if (!q || tried.has(q)) return null;
+      tried.add(q);
+      const items = await runQuery(q);
+      return pickBestHebrewGoogleBooksPages(cleanTitle, cleanAuthor, items);
+    };
+
     if (cleanAuthor) {
-      const itemsWithAuthor = await runQuery(`${cleanTitle} ${cleanAuthor}`);
-      const matched = pickBestHebrewGoogleBooksPages(
-        cleanTitle,
-        cleanAuthor,
-        itemsWithAuthor
-      );
+      const matched = await tryQuery(`${cleanTitle} ${cleanAuthor}`);
       if (matched !== null) return matched;
     }
 
-    // Fallback to title-only query (critical when Google Books Hebrew catalog indexes
-    // a slightly different author spelling or drops results on combined queries!)
-    const itemsTitleOnly = await runQuery(cleanTitle);
-    return pickBestHebrewGoogleBooksPages(cleanTitle, cleanAuthor, itemsTitleOnly);
+    // Fallback 1: title-only query (handles author transliteration differences like "תומאס"/"תומס" or "מיכאלידס"/"מיכאלדיס")
+    const titleMatched = await tryQuery(cleanTitle);
+    if (titleMatched !== null) return titleMatched;
+
+    // Fallback 2: first title word + author last name (handles European/non-IL Google Books geo-indexing
+    // when the catalog uses ktiv haser in later title words, e.g. "מוקף באידיוטים" vs "מוקף באדיוטים")
+    if (cleanAuthor) {
+      const firstTitleWord = normalizeHebrew(cleanTitle).split(" ").filter(Boolean)[0] || "";
+      const authorLast = normalizeHebrew(cleanAuthor).split(" ").filter(Boolean).pop() || "";
+      if (firstTitleWord.length >= 2 && authorLast.length >= 2) {
+        const pairMatched = await tryQuery(`${firstTitleWord} ${authorLast}`);
+        if (pairMatched !== null) return pairMatched;
+      }
+    }
+
+    // Fallback 3: ktiv-haser title variant (e.g. "באידיוטים" -> "באדיוטים", "בייגלה" -> "ביגלה")
+    const ktivHaserTitle = cleanTitle
+      .replace(/יי+/g, "י")
+      .replace(/וו+/g, "ו")
+      .replace(/([\u0590-\u05FF])אי/g, "$1א");
+    if (ktivHaserTitle !== cleanTitle) {
+      const ktivMatched = await tryQuery(ktivHaserTitle);
+      if (ktivMatched !== null) return ktivMatched;
+    }
+
+    return null;
   } catch {
     return null;
   }

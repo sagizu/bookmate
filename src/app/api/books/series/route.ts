@@ -311,7 +311,7 @@ async function getCrossIsolateSeries(
         if (!res) throw new Error("SERIES_NOT_FOUND");
         return res;
       },
-      ["book-series-v8", cacheKey],
+      ["book-series-v9", cacheKey],
       { revalidate: CACHE_TTL_SEC }
     );
     return await cachedFn();

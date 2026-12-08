@@ -578,6 +578,57 @@ describe("findGoogleBooksHebrewPages (deterministic Hebrew printed page count)",
 
       vi.spyOn(globalThis, "fetch")
         .mockResolvedValueOnce(
+          new Response(JSON.stringify({ items: [] }), { status: 200 })
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ items: [] }), { status: 200 })
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              items: [
+                {
+                  volumeInfo: {
+                    title: "מוקף באדיוטים",
+                    authors: ["תומס אריקסון"],
+                    pageCount: 277,
+                    language: "iw",
+                  },
+                },
+              ],
+            }),
+            { status: 200 }
+          )
+        );
+      // Falls back to first-word + author-surname query ("מוקף אריקסון") when EU/non-IL index misses full ktiv-male query!
+      expect(await findGoogleBooksHebrewPages("מוקף באידיוטים", "תומס אריקסון")).toBe(277);
+
+      vi.spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ items: [] }), { status: 200 })
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              items: [
+                {
+                  volumeInfo: {
+                    title: "מוקף באדיוטים",
+                    authors: ["תומס אריקסון"],
+                    pageCount: 277,
+                    language: "iw",
+                  },
+                },
+              ],
+            }),
+            { status: 200 }
+          )
+        );
+      // Falls back to ktiv-haser title variant ("מוקף באדיוטים") even with no author!
+      expect(await findGoogleBooksHebrewPages("מוקף באידיוטים", "")).toBe(277);
+
+      vi.spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(
           new Response(
             JSON.stringify({
               items: [
@@ -593,6 +644,9 @@ describe("findGoogleBooksHebrewPages (deterministic Hebrew printed page count)",
             }),
             { status: 200 }
           )
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ items: [] }), { status: 200 })
         )
         .mockResolvedValueOnce(
           new Response(JSON.stringify({ items: [] }), { status: 200 })

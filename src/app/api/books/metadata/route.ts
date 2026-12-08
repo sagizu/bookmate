@@ -239,7 +239,7 @@ async function getCrossIsolateMetadata(
         }
         return result;
       },
-      ["book-metadata-v8", cacheKey, skipCover ? "nocover" : "full"],
+      ["book-metadata-v9", cacheKey, skipCover ? "nocover" : "full"],
       { revalidate: CACHE_TTL_SEC }
     );
     return await cachedFn();
