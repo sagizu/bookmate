@@ -532,15 +532,39 @@ describe("findGoogleBooksHebrewPages (deterministic Hebrew printed page count)",
       );
       expect(await findGoogleBooksHebrewPages("שלוש קומות", "אשכול נבו")).toBe(272);
 
+      vi.spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ items: [] }), { status: 200 })
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              items: [
+                {
+                  volumeInfo: {
+                    title: "מוקף באדיוטים",
+                    authors: ["תומס אריקסון"],
+                    pageCount: 277,
+                    language: "iw",
+                  },
+                },
+              ],
+            }),
+            { status: 200 }
+          )
+        );
+      // Falls back to title-only query and matches ktiv haser ("באדיוטים" vs "באידיוטים") & "תומאס"/"תומס"!
+      expect(await findGoogleBooksHebrewPages("מוקף באידיוטים", "תומאס אריקסון")).toBe(277);
+
       vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
         new Response(
           JSON.stringify({
             items: [
               {
                 volumeInfo: {
-                  title: "כסף טוב",
-                  authors: ["שאול אמסטרדמסקי"],
-                  pageCount: 0,
+                  title: "המטופלת השקטה",
+                  authors: ["אלכס מיכאלדיס"],
+                  pageCount: 336,
                   language: "iw",
                 },
               },
@@ -549,6 +573,30 @@ describe("findGoogleBooksHebrewPages (deterministic Hebrew printed page count)",
           { status: 200 }
         )
       );
+      // Matches 1-swap transliteration typo ("מיכאלדיס" vs "מיכאלידס")!
+      expect(await findGoogleBooksHebrewPages("המטופלת השקטה", "אלכס מיכאלידס")).toBe(336);
+
+      vi.spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              items: [
+                {
+                  volumeInfo: {
+                    title: "כסף טוב",
+                    authors: ["שאול אמסטרדמסקי"],
+                    pageCount: 0,
+                    language: "iw",
+                  },
+                },
+              ],
+            }),
+            { status: 200 }
+          )
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ items: [] }), { status: 200 })
+        );
       expect(await findGoogleBooksHebrewPages("כסף טוב", "שאול אמסטרדמסקי")).toBeNull();
     } finally {
       if (prev === undefined) delete process.env.GOOGLE_BOOKS_API_KEY;

@@ -713,6 +713,66 @@ function normalizeTranslit(input: string): string {
     .replace(/וו+/g, "ו");
 }
 
+/**
+ * Looser Hebrew normalization for ktiv male/haser ("מוקף באידיוטים" vs "מוקף באדיוטים",
+ * "אילן הייטנר" vs "אילן היטנר", "תומאס" vs "תומס").
+ */
+function normalizeHebrewKtiv(input: string): string {
+  return normalizeTranslit(input)
+    .split(" ")
+    .map((word) => {
+      if (word.length < 4 || !/[\u0590-\u05FF]/.test(word)) return word;
+      return word[0] + word.slice(1, -1).replace(/[יוא]/g, "") + word[word.length - 1];
+    })
+    .join(" ");
+}
+
+/**
+ * Check if two Hebrew/Latin words are within 1 character edit (insert/delete/substitute/transpose),
+ * catching catalog transliteration typos like "מיכאלידס" vs "מיכאלדיס".
+ */
+function isWithinOneEditOrSwap(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  if (a.length < 4 || b.length < 4) return false;
+
+  // Adjacent transposition check ("מיכאלידס" <-> "מיכאלדיס")
+  if (a.length === b.length) {
+    const diffs: number[] = [];
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) diffs.push(i);
+    }
+    if (diffs.length === 1) return true;
+    if (
+      diffs.length === 2 &&
+      diffs[1] === diffs[0] + 1 &&
+      a[diffs[0]] === b[diffs[1]] &&
+      a[diffs[1]] === b[diffs[0]]
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  // 1 insertion/deletion
+  const shorter = a.length < b.length ? a : b;
+  const longer = a.length < b.length ? b : a;
+  let i = 0;
+  let j = 0;
+  let edits = 0;
+  while (i < shorter.length && j < longer.length) {
+    if (shorter[i] === longer[j]) {
+      i++;
+      j++;
+    } else {
+      edits++;
+      if (edits > 1) return false;
+      j++;
+    }
+  }
+  return true;
+}
+
 function scoreAuthorCompatibility(
   targetAuthor?: string | null,
   candidateAuthor?: string | null
@@ -724,6 +784,11 @@ function scoreAuthorCompatibility(
   if (normCand.includes(normTarget) || normTarget.includes(normCand)) {
     return 40;
   }
+  const ktivTarget = normalizeHebrewKtiv(targetAuthor || "");
+  const ktivCand = normalizeHebrewKtiv(candidateAuthor || "");
+  if (ktivTarget && ktivCand && (ktivCand.includes(ktivTarget) || ktivTarget.includes(ktivCand))) {
+    return 35;
+  }
   const targetLast = normTarget.split(" ").filter(Boolean).pop() || "";
   const candLast = normCand.split(" ").filter(Boolean).pop() || "";
   if (
@@ -731,6 +796,17 @@ function scoreAuthorCompatibility(
     (candLast.length >= 3 && normTarget.includes(candLast))
   ) {
     return 25;
+  }
+  if (
+    targetLast.length >= 4 &&
+    candLast.length >= 4 &&
+    (isWithinOneEditOrSwap(targetLast, candLast) ||
+      isWithinOneEditOrSwap(
+        normalizeHebrewKtiv(targetLast),
+        normalizeHebrewKtiv(candLast)
+      ))
+  ) {
+    return 22;
   }
   return -60;
 }
@@ -948,9 +1024,85 @@ export interface OpenLibraryPrintInfo {
   printPages: number | null;
 }
 
+interface GoogleBooksVolumeItem {
+  volumeInfo?: {
+    title?: string;
+    subtitle?: string;
+    authors?: string[];
+    pageCount?: number;
+    language?: string;
+    industryIdentifiers?: Array<{ type?: string; identifier?: string }>;
+  };
+}
+
+function pickBestHebrewGoogleBooksPages(
+  cleanTitle: string,
+  cleanAuthor: string,
+  items: GoogleBooksVolumeItem[]
+): number | null {
+  const ktivTarget = normalizeHebrewKtiv(cleanTitle);
+  let best: { pages: number; score: number } | null = null;
+
+  for (const item of items) {
+    const v = item.volumeInfo;
+    if (!v?.title) continue;
+    const fullText = `${v.title} ${v.subtitle || ""}`.trim();
+    if (
+      BOOKNET_BUNDLE_OR_DIGITAL_RE.test(fullText) ||
+      APPLE_NOISE_RE.test(fullText)
+    ) {
+      continue;
+    }
+
+    const pages =
+      typeof v.pageCount === "number" &&
+      Number.isFinite(v.pageCount) &&
+      v.pageCount >= 30 &&
+      v.pageCount <= 3000
+        ? Math.round(v.pageCount)
+        : null;
+    if (pages === null) continue;
+
+    const isHebrew =
+      v.language === "iw" ||
+      v.language === "he" ||
+      /[\u0590-\u05FF]/.test(v.title);
+    if (!isHebrew) continue;
+
+    if (hasConflictingVolumeNumber(cleanTitle, v.title)) continue;
+
+    const authorsJoined = (v.authors || []).join(" ");
+    let rel = scoreSearchRelevance(cleanTitle, v.title, authorsJoined);
+    if (rel < 65 && ktivTarget) {
+      const ktivCand = normalizeHebrewKtiv(v.title);
+      if (ktivCand === ktivTarget) rel = 95;
+      else if (ktivCand.startsWith(ktivTarget) || ktivTarget.startsWith(ktivCand)) {
+        rel = Math.max(rel, 80);
+      }
+    }
+    if (rel < 65) continue;
+
+    const authorScore = scoreAuthorCompatibility(cleanAuthor, authorsJoined);
+    if (authorScore < 0) continue;
+
+    // Prefer official Israeli print ISBNs (978965...)
+    const hasIsraeliIsbn = (v.industryIdentifiers || []).some((id) =>
+      (id.identifier || "").startsWith("978965")
+    );
+    const total = rel + authorScore + (hasIsraeliIsbn ? 12 : 0);
+    if (!best || total > best.score) {
+      best = { pages, score: total };
+    }
+  }
+
+  return best?.pages ?? null;
+}
+
 /**
  * Deterministic Hebrew printed-edition page count via Google Books API (server-side only).
- * Requires GOOGLE_BOOKS_API_KEY env var. Returns null (never guesses!) when pageCount is missing or 0.
+ * Automatically retries with title-only query if `title + author` returns empty (e.g. "מוקף באידיוטים"),
+ * and matches ktiv male/haser & 1-edit transliteration typos (e.g. "מיכאלידס"/"מיכאלדיס").
+ * Never falls back to English editions and never guesses.
  */
 export async function findGoogleBooksHebrewPages(
   title: string,
@@ -960,9 +1112,8 @@ export async function findGoogleBooksHebrewPages(
   const cleanTitle = title.trim();
   if (!apiKey || cleanTitle.length < 2) return null;
 
-  try {
-    const cleanAuthor = (author || "").trim();
-    const query = cleanAuthor ? `${cleanTitle} ${cleanAuthor}` : cleanTitle;
+  const cleanAuthor = (author || "").trim();
+  const runQuery = async (query: string): Promise<GoogleBooksVolumeItem[]> => {
     const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(
       query
     )}&langRestrict=iw&maxResults=10&printType=books`;
@@ -975,61 +1126,26 @@ export async function findGoogleBooksHebrewPages(
       signal: AbortSignal.timeout(4000),
       next: { revalidate: 86400 },
     });
-    if (!res.ok) return null;
+    if (!res.ok) return [];
+    const data = (await res.json()) as { items?: GoogleBooksVolumeItem[] };
+    return data.items || [];
+  };
 
-    const data = (await res.json()) as {
-      items?: Array<{
-        volumeInfo?: {
-          title?: string;
-          authors?: string[];
-          pageCount?: number;
-          language?: string;
-        };
-      }>;
-    };
-
-    const items = data.items || [];
-    let best: { pages: number; score: number } | null = null;
-
-    for (const item of items) {
-      const v = item.volumeInfo;
-      if (!v?.title) continue;
-      const pages =
-        typeof v.pageCount === "number" &&
-        Number.isFinite(v.pageCount) &&
-        v.pageCount >= 20 &&
-        v.pageCount <= 3000
-          ? Math.round(v.pageCount)
-          : null;
-      if (pages === null) continue;
-
-      const isHebrew =
-        v.language === "iw" ||
-        v.language === "he" ||
-        /[\u0590-\u05FF]/.test(v.title);
-      if (!isHebrew) continue;
-
-      if (hasConflictingVolumeNumber(cleanTitle, v.title)) continue;
-      const rel = scoreSearchRelevance(
+  try {
+    if (cleanAuthor) {
+      const itemsWithAuthor = await runQuery(`${cleanTitle} ${cleanAuthor}`);
+      const matched = pickBestHebrewGoogleBooksPages(
         cleanTitle,
-        v.title,
-        (v.authors || []).join(" ")
-      );
-      if (rel < 65) continue;
-
-      const authorScore = scoreAuthorCompatibility(
         cleanAuthor,
-        (v.authors || []).join(" ")
+        itemsWithAuthor
       );
-      if (authorScore < 0) continue;
-
-      const total = rel + authorScore;
-      if (!best || total > best.score) {
-        best = { pages, score: total };
-      }
+      if (matched !== null) return matched;
     }
 
-    return best?.pages ?? null;
+    // Fallback to title-only query (critical when Google Books Hebrew catalog indexes
+    // a slightly different author spelling or drops results on combined queries!)
+    const itemsTitleOnly = await runQuery(cleanTitle);
+    return pickBestHebrewGoogleBooksPages(cleanTitle, cleanAuthor, itemsTitleOnly);
   } catch {
     return null;
   }

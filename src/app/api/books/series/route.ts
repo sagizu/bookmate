@@ -4,9 +4,8 @@ import { GoogleGenAI, Type } from "@google/genai";
 import { verifyFirebaseIdToken } from "@/lib/auth-server";
 import {
   findAppleBooksCover,
-  findGoogleBooksEnglishPages,
   findGoogleBooksHebrewPages,
-  findOpenLibraryPrintInfo,
+  findOpenLibraryBookCover,
   mapGenreTextToCanonical,
   normalizeHebrew,
   pickBestCoverCandidate,
@@ -245,7 +244,7 @@ async function computeSeriesLookup(
         }
       }
 
-      // Zero AI guessing for pages: Google Books Hebrew -> Google Books English -> Open Library
+      // Strict Hebrew-only printed page count (Google Books langRestrict=iw, zero English fallback, zero AI guessing)
       // Respect shared requestDeadline so 15-book series never hit Vercel 504!
       const hasBudget = () => requestDeadline - Date.now() > 4_500;
       let finalPages: number | null = null;
@@ -267,28 +266,11 @@ async function computeSeriesLookup(
         }
       }
 
-      if (
-        hasBudget() &&
-        englishTitle &&
-        (!coverUrl || (finalPages === null && !isHebrewOriginal))
-      ) {
+      if (hasBudget() && !coverUrl && englishTitle) {
         try {
-          const [googleEnPages, olInfo] = await Promise.all([
-            finalPages === null && !isHebrewOriginal
-              ? findGoogleBooksEnglishPages(englishTitle, englishAuthor)
-              : Promise.resolve(null),
-            !coverUrl
-              ? findOpenLibraryPrintInfo(englishTitle, englishAuthor)
-              : Promise.resolve({ coverUrl: null, printPages: null }),
-          ]);
-          if (!coverUrl && olInfo.coverUrl) {
-            coverUrl = olInfo.coverUrl;
-          }
-          if (finalPages === null && !isHebrewOriginal) {
-            finalPages = googleEnPages ?? olInfo.printPages;
-          }
+          coverUrl = await findOpenLibraryBookCover(englishTitle, englishAuthor);
         } catch {
-          // Best-effort print info & cover fallback
+          // Best-effort cover fallback
         }
       }
 
@@ -329,7 +311,7 @@ async function getCrossIsolateSeries(
         if (!res) throw new Error("SERIES_NOT_FOUND");
         return res;
       },
-      ["book-series-v7", cacheKey],
+      ["book-series-v8", cacheKey],
       { revalidate: CACHE_TTL_SEC }
     );
     return await cachedFn();

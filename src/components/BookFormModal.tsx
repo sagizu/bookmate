@@ -123,6 +123,9 @@ export function BookFormModal({
   const [seriesOrder, setSeriesOrder] = useState("");
   const [detectingMeta, setDetectingMeta] = useState(false);
   const [metaNotice, setMetaNotice] = useState<string | null>(null);
+  const [pagesLookupState, setPagesLookupState] = useState<
+    "idle" | "hebrew" | "not_found"
+  >("idle");
   const [coverUrl, setCoverUrl] = useState<string | null>(null);
   const [rating, setRating] = useState<number | null>(null);
   const [status, setStatus] = useState<BookStatus>("read");
@@ -189,6 +192,7 @@ export function BookFormModal({
     setError(null);
     setSeriesError(null);
     setMetaNotice(null);
+    setPagesLookupState("idle");
     setConfirmDelete(false);
     setSearchQuery("");
     setSearchResults([]);
@@ -369,8 +373,16 @@ export function BookFormModal({
         filledCount++;
       }
       if (data.pages) {
-        setPages((prev) => (manualTrigger || !prev ? String(data.pages) : prev));
+        setPages((prev) => {
+          if (manualTrigger || !prev) {
+            setPagesLookupState("hebrew");
+            return String(data.pages);
+          }
+          return prev;
+        });
         filledCount++;
+      } else if (manualTrigger || !pages) {
+        setPagesLookupState("not_found");
       }
       if (data.coverUrl) {
         setCoverUrl((prev) => (manualTrigger || !prev ? data.coverUrl! : prev));
@@ -1034,38 +1046,53 @@ export function BookFormModal({
               </div>
 
               {/* Pages + Goodreads Preview Row */}
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="bg-white px-3.5 py-2.5 rounded-xl border border-[#EAE1D4] flex items-center justify-between gap-2">
-                  <label className="text-xs font-medium text-[#6C6259] inline-flex items-center gap-1 shrink-0">
-                    <FileText className="w-3.5 h-3.5 text-[#9B8F82]" />
-                    עמודים
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={10000}
-                    inputMode="numeric"
-                    value={pages}
-                    onChange={(e) => setPages(e.target.value)}
-                    placeholder="320"
-                    className="w-20 text-left text-[16px] sm:text-xs font-semibold bg-[#FAF7F2] px-2 py-1 rounded-lg border border-[#E5DACB] outline-none"
-                  />
-                </div>
-
-                {goodreadsPreviewUrl ? (
-                  <a
-                    href={goodreadsPreviewUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="bg-[#F4EFE7] hover:bg-[#EAE1D4] px-3.5 py-2.5 rounded-xl border border-[#E2D6C5] flex items-center justify-center gap-1.5 text-xs font-semibold text-[#5B442A] transition-colors"
-                  >
-                    <span>Goodreads</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                ) : (
-                  <div className="bg-[#FAF7F2] px-3.5 py-2.5 rounded-xl border border-dashed border-[#E2D6C5] flex items-center justify-center text-[11px] text-[#9B8F82]">
-                    קישור Goodreads
+              <div className="space-y-1">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="bg-white px-3.5 py-2.5 rounded-xl border border-[#EAE1D4] flex items-center justify-between gap-2">
+                    <label className="text-xs font-medium text-[#6C6259] inline-flex items-center gap-1 shrink-0">
+                      <FileText className="w-3.5 h-3.5 text-[#9B8F82]" />
+                      <span>עמודים</span>
+                      {pagesLookupState === "hebrew" && pages && (
+                        <span className="text-[10px] font-semibold text-[#285D4D] bg-[#285D4D]/10 px-1.5 py-0.5 rounded-full">
+                          עברית
+                        </span>
+                      )}
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10000}
+                      inputMode="numeric"
+                      value={pages}
+                      onChange={(e) => {
+                        setPages(e.target.value);
+                        setPagesLookupState("idle");
+                      }}
+                      placeholder="ידני"
+                      className="w-20 text-left text-[16px] sm:text-xs font-semibold bg-[#FAF7F2] px-2 py-1 rounded-lg border border-[#E5DACB] outline-none"
+                    />
                   </div>
+
+                  {goodreadsPreviewUrl ? (
+                    <a
+                      href={goodreadsPreviewUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="bg-[#F4EFE7] hover:bg-[#EAE1D4] px-3.5 py-2.5 rounded-xl border border-[#E2D6C5] flex items-center justify-center gap-1.5 text-xs font-semibold text-[#5B442A] transition-colors"
+                    >
+                      <span>Goodreads</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  ) : (
+                    <div className="bg-[#FAF7F2] px-3.5 py-2.5 rounded-xl border border-dashed border-[#E2D6C5] flex items-center justify-center text-[11px] text-[#9B8F82]">
+                      קישור Goodreads
+                    </div>
+                  )}
+                </div>
+                {pagesLookupState === "not_found" && !pages && (
+                  <p className="text-[11px] text-[#9B8F82] px-1">
+                    לא נמצא מספר עמודים למהדורה העברית — אפשר להזין ידנית
+                  </p>
                 )}
               </div>
 

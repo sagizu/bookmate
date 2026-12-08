@@ -4,10 +4,9 @@ import { GoogleGenAI, Type } from "@google/genai";
 import { verifyFirebaseIdToken } from "@/lib/auth-server";
 import {
   findAppleBooksCover,
-  findGoogleBooksEnglishPages,
   findGoogleBooksHebrewPages,
   findHebrewBookCover,
-  findOpenLibraryPrintInfo,
+  findOpenLibraryBookCover,
   mapGenreTextToCanonical,
   normalizeHebrew,
 } from "@/lib/catalogs";
@@ -81,7 +80,8 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
 - seriesOrder: מספר הספר בסדרה (1..100) או 0 אם ספר בודד`;
 
   // Run Gemini metadata lookup, Hebrew cover search (Booknet), AND Google Books Hebrew print pages in parallel!
-  const [{ result: res }, parallelHebrewCover, googleHebrewPages] =
+  // Catch Gemini errors gracefully so Booknet covers & Hebrew Google Books pages still return on transient AI timeouts.
+  const [geminiRes, parallelHebrewCover, googleHebrewPages] =
     await Promise.all([
       generateWithFallback(
         ai,
@@ -118,16 +118,17 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
         ["gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite"],
         10_000,
         16_000
-      ),
+      ).catch((err) => {
+        console.warn("Gemini metadata fallback skipped due to error:", err);
+        return null;
+      }),
       skipCover
         ? Promise.resolve(null)
         : findHebrewBookCover(hebrewCoverQuery, author),
       findGoogleBooksHebrewPages(hebrewCoverQuery, author),
     ]);
 
-  const rawText = (res.text || "{}").trim();
-  const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-  const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : "{}") as {
+  let parsed: {
     genre?: string;
     originalLanguage?: string;
     hasOfficialEnglishEdition?: boolean;
@@ -135,7 +136,16 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
     englishAuthor?: string;
     seriesName?: string;
     seriesOrder?: number;
-  };
+  } = {};
+  if (geminiRes?.result?.text) {
+    try {
+      const rawText = geminiRes.result.text.trim();
+      const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+      parsed = JSON.parse(jsonMatch ? jsonMatch[0] : "{}");
+    } catch {
+      parsed = {};
+    }
+  }
 
   const isHebrewOriginal = parsed.originalLanguage === "he";
   const isHebrewWithoutEnglish =
@@ -169,32 +179,22 @@ ${parsedNum.orderHint ? `(רמז: ייתכן שזהו ספר מספר ${parsedNu
   // (never overrides Hebrew-original books whose English translation may have different pagination),
   // combined in parallel with Apple Books cover lookup when Hebrew cover wasn't found.
   const needEnglishCover = !skipCover && !parallelHebrewCover && Boolean(englishTitle);
-  const needEnglishPrintPages =
-    googleHebrewPages === null && !isHebrewOriginal && Boolean(englishTitle);
 
-  const [appleCover, googleEnglishPages, olInfo] = await Promise.all([
-    needEnglishCover
-      ? findAppleBooksCover(englishTitle, englishAuthor)
-      : Promise.resolve(null),
-    needEnglishPrintPages
-      ? findGoogleBooksEnglishPages(englishTitle, englishAuthor)
-      : Promise.resolve(null),
-    needEnglishPrintPages || needEnglishCover
-      ? findOpenLibraryPrintInfo(englishTitle, englishAuthor)
-      : Promise.resolve({ coverUrl: null, printPages: null }),
-  ]);
+  const [appleCover, olCover] = needEnglishCover
+    ? await Promise.all([
+        findAppleBooksCover(englishTitle, englishAuthor),
+        findOpenLibraryBookCover(englishTitle, englishAuthor),
+      ])
+    : [null, null];
 
   const coverUrl = skipCover
     ? cachedCoverUrl
-    : parallelHebrewCover || appleCover || olInfo.coverUrl;
+    : parallelHebrewCover || appleCover || olCover;
 
-  // Zero AI guessing for pages:
-  // 1) Official Hebrew printed edition from Google Books API (langRestrict=iw)
-  // 2) Fallback: Google Books English printed edition -> Open Library (for translated books)
-  // 3) Otherwise null (manual entry)
-  const finalPages =
-    googleHebrewPages ??
-    (!isHebrewOriginal ? googleEnglishPages ?? olInfo.printPages : null);
+  // Strict Hebrew-only printed page count:
+  // ONLY verified Hebrew edition from Google Books (langRestrict=iw).
+  // Never fall back to English editions and never guess with AI!
+  const finalPages = googleHebrewPages;
 
   return {
     genre: mapGenreTextToCanonical(parsed.genre),
@@ -239,7 +239,7 @@ async function getCrossIsolateMetadata(
         }
         return result;
       },
-      ["book-metadata-v7", cacheKey, skipCover ? "nocover" : "full"],
+      ["book-metadata-v8", cacheKey, skipCover ? "nocover" : "full"],
       { revalidate: CACHE_TTL_SEC }
     );
     return await cachedFn();
