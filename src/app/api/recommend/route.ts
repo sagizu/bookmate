@@ -141,7 +141,7 @@ export async function POST(request: NextRequest) {
       moodPromptHint: String(body.moodPromptHint).slice(0, 300),
       customNote:
         typeof body.customNote === "string"
-          ? body.customNote.slice(0, 300)
+          ? body.customNote.replace(/[\r\n\t]+/g, " ").trim().slice(0, 300)
           : "",
       mode: body.mode === "tbr" ? "tbr" : "discover",
       libbyLibraryKey:

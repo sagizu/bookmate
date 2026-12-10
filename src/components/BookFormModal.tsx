@@ -1047,10 +1047,10 @@ export function BookFormModal({
 
               {/* Pages + Goodreads Preview Row */}
               <div className="space-y-1">
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div className="bg-white px-3.5 py-2.5 rounded-xl border border-[#EAE1D4] flex items-center justify-between gap-2">
+                <div className="grid grid-cols-[1.35fr_1fr] gap-2">
+                  <div className="bg-white px-3 py-2.5 rounded-xl border border-[#EAE1D4] flex items-center justify-between gap-1.5 min-w-0">
                     <label className="text-xs font-medium text-[#6C6259] inline-flex items-center gap-1 shrink-0">
-                      <FileText className="w-3.5 h-3.5 text-[#9B8F82]" />
+                      <FileText className="w-3.5 h-3.5 text-[#9B8F82] shrink-0" />
                       <span>עמודים</span>
                       {pagesLookupState === "hebrew" && pages && (
                         <span className="text-[10px] font-semibold text-[#285D4D] bg-[#285D4D]/10 px-1.5 py-0.5 rounded-full">
@@ -1069,7 +1069,7 @@ export function BookFormModal({
                         setPagesLookupState("idle");
                       }}
                       placeholder="ידני"
-                      className="w-20 text-left text-[16px] sm:text-xs font-semibold bg-[#FAF7F2] px-2 py-1 rounded-lg border border-[#E5DACB] outline-none"
+                      className="w-16 min-w-0 text-left text-[16px] sm:text-xs font-semibold bg-[#FAF7F2] px-1.5 py-1 rounded-lg border border-[#E5DACB] outline-none"
                     />
                   </div>
 

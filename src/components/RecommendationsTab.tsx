@@ -319,6 +319,7 @@ export function RecommendationsTab({
           {MOOD_OPTIONS.map((mood) => {
             const active = selectedMood.id === mood.id;
             const isFeatured = mood.id === "surprise";
+            const dimmedByCustomNote = active && Boolean(customNote.trim());
             return (
               <button
                 key={mood.id}
@@ -331,7 +332,9 @@ export function RecommendationsTab({
                   isFeatured ? "col-span-2 sm:col-span-4" : ""
                 } ${
                   active
-                    ? "bg-[#231F1D] text-white shadow-sm ring-2 ring-[#231F1D]/15"
+                    ? dimmedByCustomNote
+                      ? "bg-[#231F1D] text-white opacity-50 shadow-xs"
+                      : "bg-[#231F1D] text-white shadow-sm ring-2 ring-[#231F1D]/15"
                     : "bg-white text-[#3B332E] border border-[#EAE1D4] hover:border-[#D4C5B2]"
                 }`}
               >
@@ -357,8 +360,12 @@ export function RecommendationsTab({
                 void handleRecommend();
               }
             }}
-            placeholder="כיוון נוסף או ז'אנר ספציפי (למשל: מדע בדיוני, פנטזיה, כמו 'שלוש קומות'...)"
-            className="w-full h-10 pr-3.5 pl-9 rounded-xl bg-white border border-[#DED3C3] focus:border-[#B85038] outline-none text-[16px] sm:text-xs"
+            placeholder="ז'אנר או בקשה (למשל: מד״ב, פנטזיה...)"
+            className={`w-full h-10 pr-3.5 pl-9 rounded-xl bg-white border outline-none text-[16px] sm:text-xs transition-colors ${
+              customNote.trim()
+                ? "border-[#B85038] ring-1 ring-[#B85038]/20"
+                : "border-[#DED3C3] focus:border-[#B85038]"
+            }`}
           />
           {customNote && (
             <button
@@ -378,6 +385,8 @@ export function RecommendationsTab({
         {/* Quick Hint Chips */}
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
           {[
+            "מדע בדיוני",
+            "רומן היסטורי",
             "ספר קצר לסופ״ש",
             "מתח פסיכולוגי בלי אלימות קשה",
             "כמו הספר האחרון שדירגתי 9+",
@@ -391,7 +400,7 @@ export function RecommendationsTab({
                   setCustomNote(selected ? "" : hint);
                   sessionSeenRef.current = [];
                 }}
-                className={`text-[11px] whitespace-nowrap px-2.5 py-1 rounded-full border transition-colors ${
+                className={`text-[11px] whitespace-nowrap px-2.5 py-1.5 rounded-full border transition-colors ${
                   selected
                     ? "bg-[#B85038]/12 border-[#B85038] text-[#973D28] font-semibold"
                     : "bg-white/90 hover:bg-white border-[#E5DACB] text-[#6C6259]"
@@ -419,18 +428,16 @@ export function RecommendationsTab({
             </>
           ) : (
             <>
-              <Sparkles className="w-4 h-4" />
-              {mode === "tbr"
-                ? `בחירה מתוך "רוצה לקרוא" · ${
-                    customNote.trim()
-                      ? customNote.trim().slice(0, 22)
-                      : selectedMood.label
-                  }`
-                : `המלצות עבורי · ${
-                    customNote.trim()
-                      ? customNote.trim().slice(0, 22)
-                      : selectedMood.label
-                  }`}
+              <Sparkles className="w-4 h-4 shrink-0" />
+              <span className="truncate max-w-[85%]">
+                {mode === "tbr"
+                  ? `בחירה מתוך "רוצה לקרוא" · ${
+                      customNote.trim() || selectedMood.label
+                    }`
+                  : `המלצות עבורי · ${
+                      customNote.trim() || selectedMood.label
+                    }`}
+              </span>
             </>
           )}
         </button>

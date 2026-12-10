@@ -905,6 +905,21 @@ export async function verifyLibbyBook(
         }
       }
 
+      if (score === 0) {
+        const ktivTarget = normalizeHebrewKtiv(title);
+        const ktivCand = normalizeHebrewKtiv(cleanTitle);
+        if (ktivTarget && ktivCand && ktivCand === ktivTarget) {
+          score += 90;
+        } else if (
+          ktivTarget &&
+          ktivCand &&
+          wordDiff <= 1 &&
+          (ktivCand.includes(ktivTarget) || ktivTarget.includes(ktivCand))
+        ) {
+          score += 65;
+        }
+      }
+
       if (score === 0) continue;
 
       score += scoreAuthorCompatibility(author, item.firstCreatorName || "");
@@ -1113,7 +1128,9 @@ export async function findGoogleBooksHebrewPages(
   if (!apiKey || cleanTitle.length < 2) return null;
 
   const cleanAuthor = (author || "").trim();
+  let rateOrServerLimited = false;
   const runQuery = async (query: string): Promise<GoogleBooksVolumeItem[]> => {
+    if (rateOrServerLimited) return [];
     const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(
       query
     )}&langRestrict=iw&maxResults=10&printType=books`;
@@ -1126,6 +1143,10 @@ export async function findGoogleBooksHebrewPages(
       signal: AbortSignal.timeout(4000),
       next: { revalidate: 86400 },
     });
+    if (res.status === 429 || res.status >= 500) {
+      rateOrServerLimited = true;
+      return [];
+    }
     if (!res.ok) return [];
     const data = (await res.json()) as { items?: GoogleBooksVolumeItem[] };
     return data.items || [];
@@ -1474,9 +1495,11 @@ export async function findEnglishBookCover(
   englishAuthor?: string | null
 ): Promise<string | null> {
   if (!englishTitle?.trim()) return null;
-  const appleCover = await findAppleBooksCover(englishTitle, englishAuthor);
-  if (appleCover) return appleCover;
-  return findOpenLibraryBookCover(englishTitle, englishAuthor);
+  const [appleCover, olCover] = await Promise.all([
+    findAppleBooksCover(englishTitle, englishAuthor),
+    findOpenLibraryBookCover(englishTitle, englishAuthor),
+  ]);
+  return appleCover || olCover;
 }
 
 /**

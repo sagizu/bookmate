@@ -83,9 +83,12 @@ export function getModelCandidates(customOrder?: string[]): string[] {
 export function detectRequestedGenre(customNote?: string | null): string | null {
   const raw = (customNote || "").trim();
   if (!raw) return null;
-  // Strip negated clauses ("בלי ...", "ללא ...", "לא ...") so exclusions aren't treated as requested genres
+  // Strip negated clauses ("בלי ...", "ללא ...", "לא ...") up to punctuation or conjunctions ("אבל", "אך", "עם", "רק")
   const positive = raw
-    .replace(/(?:^|[\s,;.])(?:בלי|ללא|לא|מבלי)\s+[^,.;]+/g, " ")
+    .replace(
+      /(?:^|[\s,;.])(?:בלי|ללא|לא|מבלי)\s+(?:(?!(?:אבל|אך|עם|ורק|רק)(?:\s|$))[^,.;])+/g,
+      " "
+    )
     .toLowerCase();
 
   if (/(?:מדע בדיוני|מד"ב|מד״ב|פנטזיה|דיסטופיה|sci-?fi|fantasy)/.test(positive)) {
@@ -97,7 +100,14 @@ export function detectRequestedGenre(customNote?: string | null): string | null 
   if (/(?:רומנטי|אהבה|רומנטיקה|romance)/.test(positive)) {
     return "רומן רומנטי";
   }
-  if (/(?:היסטור|מלחמת העולם|שואה|historical)/.test(positive)) {
+  // Distinguish non-fiction history ("ספר היסטוריה", "היסטוריה") from historical fiction ("רומן היסטורי")
+  if (/(?:רומן היסטורי|סיפורת היסטורית|מלחמת העולם|שואה|historical fiction|historical novel)/.test(positive)) {
+    return "רומן היסטורי";
+  }
+  if (/(?:ספר היסטוריה|ספרי היסטוריה|היסטוריה(?:\s|$))/.test(positive)) {
+    return "עיון ופסיכולוגיה";
+  }
+  if (/(?:היסטורי|historical)/.test(positive)) {
     return "רומן היסטורי";
   }
   if (/(?:ביוגרפי|אוטוביוגרפי|זיכרונות|ממואר|biography|memoir)/.test(positive)) {
@@ -368,14 +378,17 @@ ${listText}
 החזר אך ורק JSON תקין (ללא טקסט נוסף או markdown) בפורמט:
 [{"title": "שם הספר בדיוק כמו ברשימה", "foundOnEvrit": true/false}]`;
 
-    const response = await ai.models.generateContent({
-      model,
-      contents: prompt,
-      config: {
-        tools: [{ googleSearch: {} }],
-        temperature: 0.1,
-      },
-    });
+    const response = await withAttemptTimeout(
+      ai.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          tools: [{ googleSearch: {} }],
+          temperature: 0.1,
+        },
+      }),
+      8_000
+    );
 
     const groundingChunks =
       response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
@@ -686,8 +699,8 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
         },
       }),
     undefined,
-    18_000,
-    46_000
+    17_000,
+    38_000
   );
 
   const rawText = genRes.text || "[]";
@@ -923,17 +936,21 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
     .slice(0, 6)
     .map((x) => x.item);
 
-  // Enrich missing covers on the final 6 recommendations in parallel (skipLibby: already checked above!)
+  // Enrich missing covers on the final 6 recommendations in parallel with a 7s soft cap
+  // so slow cover hosts never push /api/recommend past Vercel's 60s maxDuration!
   const scored = await Promise.all(
     topScored.map(async (item) => {
       if (item.coverUrl) return item;
-      const cover = await findBestBookCover(
-        item.title,
-        item.author,
-        item.englishTitle,
-        item.englishAuthor,
-        { skipLibby: true }
-      );
+      const cover = await withAttemptTimeout(
+        findBestBookCover(
+          item.title,
+          item.author,
+          item.englishTitle,
+          item.englishAuthor,
+          { skipLibby: true }
+        ),
+        7_000
+      ).catch(() => null);
       return cover ? { ...item, coverUrl: cover } : item;
     })
   );

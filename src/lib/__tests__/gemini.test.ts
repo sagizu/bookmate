@@ -11,8 +11,10 @@ describe("detectRequestedGenre", () => {
     expect(detectRequestedGenre("קומדיה קלילה ומצחיקה")).toBe("הומור וקליל");
   });
 
-  it("ignores negated genres like 'בלי רומנטיקה' or 'ללא מתח'", () => {
+  it("ignores negated genres like 'בלי רומנטיקה' or 'ללא מתח', and stops negation at conjunctions", () => {
     expect(detectRequestedGenre("מתח פסיכולוגי בלי רומנטיקה")).toBe("מתח ומסתורין");
+    expect(detectRequestedGenre("לא כבד אבל רומן היסטורי")).toBe("רומן היסטורי");
+    expect(detectRequestedGenre("ספר היסטוריה על יוון העתיקה")).toBe("עיון ופסיכולוגיה");
     expect(detectRequestedGenre("סיפור משפחתי ללא מתח ואלימות")).toBeNull();
     expect(detectRequestedGenre("ספר קצר לסופ״ש")).toBeNull();
   });
