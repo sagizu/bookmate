@@ -351,7 +351,13 @@ export function RecommendationsTab({
               setCustomNote(e.target.value);
               sessionSeenRef.current = [];
             }}
-            placeholder="כיוון נוסף אופציונלי (למשל: כמו 'שלוש קומות', בלי אלימות, סיפור משפחתי...)"
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !loading) {
+                e.preventDefault();
+                void handleRecommend();
+              }
+            }}
+            placeholder="כיוון נוסף או ז'אנר ספציפי (למשל: מדע בדיוני, פנטזיה, כמו 'שלוש קומות'...)"
             className="w-full h-10 pr-3.5 pl-9 rounded-xl bg-white border border-[#DED3C3] focus:border-[#B85038] outline-none text-[16px] sm:text-xs"
           />
           {customNote && (
@@ -415,8 +421,16 @@ export function RecommendationsTab({
             <>
               <Sparkles className="w-4 h-4" />
               {mode === "tbr"
-                ? `בחירה מתוך "רוצה לקרוא" · ${selectedMood.label}`
-                : `המלצות עבורי · ${selectedMood.label}`}
+                ? `בחירה מתוך "רוצה לקרוא" · ${
+                    customNote.trim()
+                      ? customNote.trim().slice(0, 22)
+                      : selectedMood.label
+                  }`
+                : `המלצות עבורי · ${
+                    customNote.trim()
+                      ? customNote.trim().slice(0, 22)
+                      : selectedMood.label
+                  }`}
             </>
           )}
         </button>

@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import {
   buildDefaultEvritAvailability,
   buildEvritSearchUrl,
@@ -69,11 +69,53 @@ export function getModelCandidates(customOrder?: string[]): string[] {
     ? [configured, ...customOrder]
     : [
         configured,
-        "gemini-3-flash-preview",
         "gemini-3.5-flash",
+        "gemini-3-flash-preview",
         "gemini-3.5-flash-lite",
       ];
   return [...new Set(base.filter((m): m is string => Boolean(m)))];
+}
+
+/**
+ * Detect if the user's customNote explicitly requests a specific canonical genre
+ * (ignoring negated phrases like "בלי רומנטיקה" / "ללא מתח").
+ */
+export function detectRequestedGenre(customNote?: string | null): string | null {
+  const raw = (customNote || "").trim();
+  if (!raw) return null;
+  // Strip negated clauses ("בלי ...", "ללא ...", "לא ...") so exclusions aren't treated as requested genres
+  const positive = raw
+    .replace(/(?:^|[\s,;.])(?:בלי|ללא|לא|מבלי)\s+[^,.;]+/g, " ")
+    .toLowerCase();
+
+  if (/(?:מדע בדיוני|מד"ב|מד״ב|פנטזיה|דיסטופיה|sci-?fi|fantasy)/.test(positive)) {
+    return "מדע בדיוני ופנטזיה";
+  }
+  if (/(?:מתח|מסתורין|בילוש|בלשי|thriller|mystery|crime)/.test(positive)) {
+    return "מתח ומסתורין";
+  }
+  if (/(?:רומנטי|אהבה|רומנטיקה|romance)/.test(positive)) {
+    return "רומן רומנטי";
+  }
+  if (/(?:היסטור|מלחמת העולם|שואה|historical)/.test(positive)) {
+    return "רומן היסטורי";
+  }
+  if (/(?:ביוגרפי|אוטוביוגרפי|זיכרונות|ממואר|biography|memoir)/.test(positive)) {
+    return "ביוגרפיה וזיכרונות";
+  }
+  if (/(?:עיון|פסיכולוגיה|עסקים|כלכלה|פילוסופיה|מדע פופולרי|התפתחות אישית|non-?fiction)/.test(positive)) {
+    return "עיון ופסיכולוגיה";
+  }
+  if (/(?:הומור|קומדיה|מצחיק|קליל|humor|comedy)/.test(positive)) {
+    return "הומור וקליל";
+  }
+  if (/(?:נוער|ילדים|young adult|\bya\b)/.test(positive)) {
+    return "נוער וילדים";
+  }
+  if (/(?:פרוזה|דרמה|ספרות יפה)/.test(positive)) {
+    return "פרוזה ודרמה";
+  }
+  return null;
 }
 
 function withAttemptTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
@@ -486,26 +528,31 @@ export async function generateRecommendations(
 
   const hasLibrary = input.books.length > 0;
 
+  const cleanCustomNote = (input.customNote || "").trim();
+  const requestedGenre = !isTbrMode ? detectRequestedGenre(cleanCustomNote) : null;
+
   const systemPrompt = isTbrMode
     ? `אתה אוצר ספרות אישי ("תולעת ספרים") שעוזר לבחור את הספר הבא מתוך רשימת "רוצה לקרוא" הקיימת של הקורא/ת!
 המטרה שלך: לבחור אך ורק מתוך רשימת "רוצה לקרוא" שסופקה את 4 הספרים המתאימים ביותר למצב הרוח המבוקש ולטעם האישי (מדורגים מההתאמה הגבוהה ביותר #1 ומטה).
 
 כללי ברזל:
 1. אסור בתכלית האיסור להמציא או להציע ספר שלא מופיע במפורש ברשימת "רוצה לקרוא" שסופקה! החזר את שם הספר ושם המחבר בדיוק כפי שהם מופיעים ברשימה.
-2. כתוב לכל ספר נימוק אישי משכנע (2 משפטים בעברית, בניסוח ניטרלי מגדרית) למה כדאי לשלוף דווקא אותו מהרשימה עכשיו על סמך הטעם ומצב הרוח.
-3. הוסף 2-3 תגיות אווירה קצרות בעברית (vibeTags, 1-2 מילים כ"א, למשל: "קצב מהיר", "טוויסט בסוף", "מרגש", "הומור חד", "קצר וקולע") והערכת עמודים (estimatedPages).
-4. בחר genre מתוך: ${BOOK_GENRES.join(" | ")}.`
+2. אם צוינה "בקשה מפורשת" של הקורא/ת — היא בעדיפות עליונה מעל מצב הרוח הכללי!
+3. כתוב לכל ספר נימוק אישי משכנע (2 משפטים בעברית, בניסוח ניטרלי מגדרית) למה כדאי לשלוף דווקא אותו מהרשימה עכשיו על סמך הטעם ומצב הרוח.
+4. הוסף 2-3 תגיות אווירה קצרות בעברית (vibeTags, 1-2 מילים כ"א, למשל: "קצב מהיר", "טוויסט בסוף", "מרגש", "הומור חד", "קצר וקולע") והערכת עמודים (estimatedPages).
+5. בחר genre מתוך: ${BOOK_GENRES.join(" | ")}.`
     : `אתה אוצר ספרות מומחה ("תולעת ספרים") לשוק הספרים העברי בישראל, שמכיר לעומק את הקטלוג של אפליקציית "עברית" (e-vrit.co.il) ושל "ליבי" (הספרייה הדיגיטלית הישראלית).
-המטרה שלך: להמליץ על 12 ספרים אמיתיים שפורסמו **בעברית בישראל** (מקור או תרגום מוכר ורשמי לעברית) ומתאימים במדויק לטעם האישי.
+המטרה שלך: להמליץ על 8 ספרים אמיתיים שפורסמו **בעברית בישראל** (מקור או תרגום מוכר ורשמי לעברית) ומתאימים במדויק לבקשה ולטעם האישי.
 
 כללי ברזל:
-1. אך ורק ספרים אמיתיים שיצאו לאור בעברית בישראל. לעולם אל תמציא שמות תרגום בעברית לספר שלא תורגם רשמית.
-2. אסור להמליץ על שום ספר שמופיע ברשימת החסימה (כולל שמות עם/בלי מספר כרך כמו "עוזרת הבית" / "עוזרת הבית 1"), ואסור להמליץ על סופרים או סדרות שקיבלו ציון 1-5 בלבד.
-3. חוקי סדרות (חובה!): לעולם אל תמליץ על ספר #2 ומעלה בסדרה אלא אם הספר הקודם בסדרה (N-1) כבר נקרא. בסדרה חדשה שטרם הותחלה — מותר להמליץ אך ורק על ספר #1.
-4. גיוון ואנטי-קלישאות: לכל היותר ספר אחד מכל סופר/ת. מתוך 12 ההמלצות, שלב 4-5 ספרים מוכרים ואהובים + 4-5 פנינים ספרותיות פחות נדושות (לא רק אותה רשימת BookTok שחוקה) + 2-3 ספרי מקור ישראלי איכותיים (ואם נבחר "מקור ישראלי" — כל 12 הספרים חייבים להיכתב במקור בעברית ע"י סופרים ישראלים).
-5. נתח לעומק את ההערות האישיות — הן משקפות בדיוק מה הקורא/ת אוהב/ת או דוחה (קצב, סגנון, סופים, רגישויות).
-6. לכל ספר, כתוב נימוק אישי מדויק בעברית (2 משפטים, בניסוח ניטרלי מגדרית שמתאים גם לגבר וגם לאישה) שמסביר למה הספר מתאים תוך התייחסות ישירה לספרים שדורגו גבוה, וצרף 2-3 תגיות אווירה קצרות (vibeTags) והערכת עמודים (estimatedPages).
-7. כתוב את שם הספר ושם המחבר בעברית מדויקת (בלי להוסיף שם באנגלית בסוגריים). בחר את genre אך ורק מתוך: ${BOOK_GENRES.join(" | ")}.`;
+1. עדיפות עליונה לבקשה המפורשת: אם הקורא/ת כתב/ה בקשה מפורשת (במיוחד ז'אנר ספציפי, נושא או מגבלה) — כל 8 הספרים חייבים לענות עליה ב-100%, גם אם היא שונה מהז'אנרים ההיסטוריים בספרייה או ממצב הרוח הכללי!
+2. אך ורק ספרים אמיתיים שיצאו לאור בעברית בישראל. לעולם אל תמציא שמות תרגום בעברית לספר שלא תורגם רשמית.
+3. אסור להמליץ על שום ספר שמופיע ברשימת החסימה (כולל שמות עם/בלי מספר כרך כמו "עוזרת הבית" / "עוזרת הבית 1"), ואסור להמליץ על סופרים או סדרות שקיבלו ציון 1-5 בלבד.
+4. חוקי סדרות (חובה!): לעולם אל תמליץ על ספר #2 ומעלה בסדרה אלא אם הספר הקודם בסדרה (N-1) כבר נקרא. בסדרה חדשה שטרם הותחלה — מותר להמליץ אך ורק על ספר #1.
+5. גיוון ואנטי-קלישאות: לכל היותר ספר אחד מכל סופר/ת. שלב ספרים מוכרים ואהובים לצד פנינים ספרותיות פחות נדושות (ואם נבחר "מקור ישראלי" — כל 8 הספרים חייבים להיכתב במקור בעברית ע"י סופרים ישראלים).
+6. נתח לעומק את ההערות האישיות — הן משקפות בדיוק מה הקורא/ת אוהב/ת או דוחה (קצב, סגנון, סופים, רגישויות).
+7. לכל ספר, כתוב נימוק אישי מדויק בעברית (2 משפטים, בניסוח ניטרלי מגדרית שמתאים גם לגבר וגם לאישה) שמסביר למה הספר מתאים, וצרף 2-3 תגיות אווירה קצרות (vibeTags) והערכת עמודים (estimatedPages).
+8. כתוב את שם הספר ושם המחבר בעברית מדויקת (בלי להוסיף שם באנגלית בסוגריים). בחר את genre אך ורק מתוך: ${BOOK_GENRES.join(" | ")}.`;
 
   const userPrompt = isTbrMode
     ? `${hasLibrary ? `פרופיל הטעם האישי:\n${tasteProfile}\n` : ""}
@@ -518,26 +565,36 @@ ${wantToRead
   )
   .join("\n")}
 
-### מצב הרוח המבוקש עכשיו:
+${cleanCustomNote ? `### בקשה מפורשת של הקורא/ת (עדיפות עליונה!):\n- "${cleanCustomNote}"\n\n` : ""}### מצב הרוח המבוקש עכשיו:
 - סגנון נבחר: ${input.moodLabel} (${input.moodPromptHint})
-${input.customNote?.trim() ? `- בקשה נוספת: "${input.customNote.trim()}"` : ""}
 ${sessionExcluded.length > 0 && wantToRead.length > 4 ? `- העדף ספרים אחרים מאלה שכבר הוצגו הרגע: ${sessionExcluded.join(", ")}` : ""}
 
 בחר את ${Math.min(4, wantToRead.length)} הספרים הכי מתאימים מתוך רשימת "רוצה לקרוא" שלמעלה, מדורגים מ-#1 ומטה.`
     : `${
         hasLibrary
           ? `הנה פרופיל הקריאה האישי:\n${tasteProfile}`
-          : "הספרייה עדיין ריקה, אז המלץ על 12 ספרים מעולים, אהובים ומגוונים בעברית שמתאימים בדיוק לסגנון המבוקש."
+          : "הספרייה עדיין ריקה, אז המלץ על 8 ספרים מעולים, אהובים ומגוונים בעברית שמתאימים בדיוק לבקשה ולסגנון המבוקש."
       }
 
-### הסגנון / מצב הרוח המבוקש עכשיו:
+${
+  cleanCustomNote
+    ? `### בקשה מפורשת של הקורא/ת (עדיפות עליונה #1 — חובה למלא ב-100%!):
+- הקורא/ת ביקש/ה במפורש: "${cleanCustomNote}"${
+        requestedGenre
+          ? `\n- הז'אנר המבוקש במפורש הוא "${requestedGenre}" — כל 8 ההמלצות חייבות להשתייך לז'אנר "${requestedGenre}" (ולסמן genre: "${requestedGenre}")!`
+          : ""
+      }
+- הבקשה הזו גוברת על הז'אנרים ההיסטוריים שבספרייה ועל מצב הרוח הכללי!
+
+`
+    : ""
+}### הסגנון / מצב הרוח המבוקש עכשיו:
 - סגנון נבחר: ${input.moodLabel} (${input.moodPromptHint})
-${input.customNote?.trim() ? `- בקשה נוספת: "${input.customNote.trim()}"` : ""}
 
 ### רשימת חסימה (אסור להמליץ על אף אחד מהספרים הבאים):
 ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "אין עדיין"}
 
-המלץ על 12 ספרים מעולים בעברית בלבד, מדורגים מההתאמה הגבוהה ביותר (#1) ומטה.`;
+המלץ על 8 ספרים מעולים בעברית בלבד, מדורגים מההתאמה הגבוהה ביותר (#1) ומטה.`;
 
   const { result: genRes, modelUsed } = await generateWithFallback(
     ai,
@@ -547,8 +604,11 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
         contents: userPrompt,
         config: {
           systemInstruction: systemPrompt,
-          temperature: isTbrMode ? 0.35 : 0.7,
+          temperature: isTbrMode ? 0.35 : 0.65,
           responseMimeType: "application/json",
+          ...(!model.includes("lite")
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
+            : {}),
           responseSchema: {
             type: Type.ARRAY,
             items: {
@@ -626,8 +686,8 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
         },
       }),
     undefined,
-    20_000,
-    42_000
+    18_000,
+    46_000
   );
 
   const rawText = genRes.text || "[]";
@@ -757,22 +817,33 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
     return true;
   });
 
+  // When the user explicitly requested a genre in customNote, enforce it when enough on-genre matches exist
+  const finalCandidates =
+    requestedGenre &&
+    filteredCandidates.filter(
+      (c) => mapGenreTextToCanonical(c.genre) === requestedGenre
+    ).length >= 3
+      ? filteredCandidates.filter(
+          (c) => mapGenreTextToCanonical(c.genre) === requestedGenre
+        )
+      : filteredCandidates;
+
   // Verify Libby live in parallel using the user's configured library key!
   const useSearchGrounding =
     process.env.ENABLE_GEMINI_SEARCH_GROUNDING === "true";
 
   const [libbyResults, evritMap] = await Promise.all([
     Promise.all(
-      filteredCandidates.map((c) =>
+      finalCandidates.map((c) =>
         verifyLibbyBook(c.title, c.author, libbyLibraryKey)
       )
     ),
     useSearchGrounding
-      ? verifyBooksOnEvritWithSearch(ai, modelUsed, filteredCandidates)
+      ? verifyBooksOnEvritWithSearch(ai, modelUsed, finalCandidates)
       : Promise.resolve(new Map<string, EvritAvailability>()),
   ]);
 
-  const enriched: RecommendationItem[] = filteredCandidates.map((c, idx) => {
+  const enriched: RecommendationItem[] = finalCandidates.map((c, idx) => {
     const libby = libbyResults[idx];
     const evrit =
       evritMap.get(normalizeHebrew(c.title)) || {
