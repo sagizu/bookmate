@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyFirebaseIdToken } from "@/lib/auth-server";
-import { lookupBookByIsbn, normalizeIsbn } from "@/lib/isbn";
+import { lookupBookByBarcode, normalizeBookBarcode } from "@/lib/isbn";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 export const maxDuration = 20;
@@ -16,11 +16,15 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const rawIsbn = request.nextUrl.searchParams.get("isbn") || "";
-  const isbn = normalizeIsbn(rawIsbn);
-  if (!isbn) {
+  const rawCode = request.nextUrl.searchParams.get("isbn") || "";
+  const barcode = normalizeBookBarcode(rawCode);
+  if (!barcode) {
     return NextResponse.json(
-      { found: false, error: "מספר ISBN לא תקין (יש להזין 10 או 13 ספרות)." },
+      {
+        found: false,
+        error:
+          "מספר ברקוד לא תקין (יש להזין דאנאקוד ישראלי או ISBN בן 10–13 ספרות).",
+      },
       { status: 400, headers: { "Cache-Control": "no-store" } }
     );
   }
@@ -51,14 +55,14 @@ export async function GET(request: NextRequest) {
     null;
 
   try {
-    const result = await lookupBookByIsbn(isbn, libbyLibraryKey);
+    const result = await lookupBookByBarcode(barcode, libbyLibraryKey);
     return NextResponse.json(result, {
       headers: { "Cache-Control": "no-store" },
     });
   } catch (err) {
     console.error("ISBN lookup error:", err);
     return NextResponse.json(
-      { found: false, isbn, error: "lookup_failed" },
+      { found: false, isbn: barcode.code, error: "lookup_failed" },
       { status: 500, headers: { "Cache-Control": "no-store" } }
     );
   }

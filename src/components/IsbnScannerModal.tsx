@@ -7,6 +7,7 @@ import {
   Check,
   CheckCircle2,
   ExternalLink,
+  ImagePlus,
   Loader2,
   Pencil,
   RotateCcw,
@@ -19,7 +20,7 @@ import {
   buildEvritSearchUrl,
   isBookAlreadyInLibrary,
 } from "@/lib/book-urls";
-import { normalizeIsbn, type IsbnLookupResult } from "@/lib/isbn";
+import { normalizeBookBarcode, type IsbnLookupResult } from "@/lib/isbn";
 import type { Book } from "@/types/book";
 
 interface IsbnScannerModalProps {
@@ -32,6 +33,12 @@ interface IsbnScannerModalProps {
   onOpenFullForm: (item: IsbnLookupResult) => void;
 }
 
+interface NativeBarcodeDetector {
+  detect: (
+    source: HTMLVideoElement | ImageBitmap | HTMLImageElement
+  ) => Promise<Array<{ rawValue?: string }>>;
+}
+
 export function IsbnScannerModal({
   open,
   existingBooks,
@@ -42,12 +49,15 @@ export function IsbnScannerModal({
   onOpenFullForm,
 }: IsbnScannerModalProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
   const controlsRef = useRef<{ stop: () => void } | null>(null);
+  const nativeTimerRef = useRef<number | null>(null);
   const lastScannedRef = useRef<string | null>(null);
 
   const [cameraState, setCameraState] = useState<
     "idle" | "starting" | "scanning" | "denied" | "unsupported"
   >("idle");
+  const [detectedCode, setDetectedCode] = useState<string | null>(null);
   const [manualIsbn, setManualIsbn] = useState("");
   const [lookupLoading, setLookupLoading] = useState(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
@@ -57,6 +67,10 @@ export function IsbnScannerModal({
   const [scanTick, setScanTick] = useState(0);
 
   const stopCamera = useCallback(() => {
+    if (nativeTimerRef.current !== null) {
+      window.clearInterval(nativeTimerRef.current);
+      nativeTimerRef.current = null;
+    }
     try {
       controlsRef.current?.stop();
     } catch {
@@ -72,15 +86,18 @@ export function IsbnScannerModal({
     }
   }, []);
 
-  const lookupIsbn = useCallback(
+  const lookupCode = useCallback(
     async (rawCode: string) => {
-      const normalized = normalizeIsbn(rawCode);
+      const normalized = normalizeBookBarcode(rawCode);
       if (!normalized) {
-        setLookupError("מספר ברקוד / ISBN לא תקין (צריך 10 או 13 ספרות שמתחילות ב-978/979).");
+        setLookupError(
+          `נקלט קוד "${rawCode.trim()}" אך הוא אינו דאנאקוד ישראלי או ISBN תקין.`
+        );
         return;
       }
 
       stopCamera();
+      setDetectedCode(normalized.code);
       setLookupLoading(true);
       setLookupError(null);
       setResult(null);
@@ -89,7 +106,7 @@ export function IsbnScannerModal({
       try {
         const token = await getIdToken();
         const url = `/api/books/isbn?isbn=${encodeURIComponent(
-          normalized
+          rawCode.trim()
         )}&libbyLibraryKey=${encodeURIComponent(libbyLibraryKey)}`;
         const res = await fetch(url, {
           headers: { Authorization: `Bearer ${token}` },
@@ -103,7 +120,7 @@ export function IsbnScannerModal({
         }
         if (!data.found) {
           setLookupError(
-            `לא נמצא ספר בקטלוגים עבור ISBN ${normalized}. אפשר להזין ידנית בחיפוש הספרים.`
+            `נקלט הברקוד ${normalized.code}, אך הספר לא נמצא בקטלוגים לפי ברקוד. אפשר לחפש אותו לפי שם הספר בלשונית הוספה.`
           );
           return;
         }
@@ -133,10 +150,80 @@ export function IsbnScannerModal({
 
     let cancelled = false;
     lastScannedRef.current = null;
+    setDetectedCode(null);
     setCameraState("starting");
+
+    const onBarcodeDetected = (rawText: string) => {
+      const text = rawText.trim();
+      if (!text || text === lastScannedRef.current) return;
+      const valid = normalizeBookBarcode(text);
+      if (!valid) {
+        setDetectedCode(`זוהה קוד (${text}) — נסו לכוון לברקוד הספר`);
+        return;
+      }
+      lastScannedRef.current = text;
+      if (navigator.vibrate) {
+        try {
+          navigator.vibrate(40);
+        } catch {
+          // ignore
+        }
+      }
+      void lookupCode(text);
+    };
 
     const startScanner = async () => {
       try {
+        // Path A: Native hardware-accelerated BarcodeDetector (Android Chrome / Edge)
+        const BarcodeDetectorCtor = (
+          window as unknown as {
+            BarcodeDetector?: new (opts: {
+              formats: string[];
+            }) => NativeBarcodeDetector;
+          }
+        ).BarcodeDetector;
+
+        if (BarcodeDetectorCtor && videoRef.current) {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: "environment" },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
+            audio: false,
+          });
+          if (cancelled) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
+          }
+          const videoEl = videoRef.current;
+          videoEl.srcObject = stream;
+          await videoEl.play();
+          setCameraState("scanning");
+
+          const detector = new BarcodeDetectorCtor({
+            formats: ["ean_13", "ean_8", "code_128", "upc_a", "upc_e", "itf"],
+          });
+
+          let busy = false;
+          nativeTimerRef.current = window.setInterval(async () => {
+            if (cancelled || busy || videoEl.readyState < 2) return;
+            busy = true;
+            try {
+              const hits = await detector.detect(videoEl);
+              if (hits.length > 0 && hits[0].rawValue) {
+                onBarcodeDetected(hits[0].rawValue);
+              }
+            } catch {
+              // ignore frame errors
+            } finally {
+              busy = false;
+            }
+          }, 180);
+          return;
+        }
+
+        // Path B: @zxing/browser fallback (iPhone Safari / Firefox) with CODE_128 + EAN_13 + TRY_HARDER
         const [{ BrowserMultiFormatReader }, { BarcodeFormat, DecodeHintType }] =
           await Promise.all([
             import("@zxing/browser"),
@@ -148,10 +235,15 @@ export function IsbnScannerModal({
         hints.set(DecodeHintType.POSSIBLE_FORMATS, [
           BarcodeFormat.EAN_13,
           BarcodeFormat.EAN_8,
+          BarcodeFormat.CODE_128,
+          BarcodeFormat.UPC_A,
+          BarcodeFormat.UPC_E,
+          BarcodeFormat.ITF,
         ]);
+        hints.set(DecodeHintType.TRY_HARDER, true);
 
         const reader = new BrowserMultiFormatReader(hints, {
-          delayBetweenScanAttempts: 250,
+          delayBetweenScanAttempts: 180,
         });
 
         const controls = await reader.decodeFromConstraints(
@@ -166,18 +258,7 @@ export function IsbnScannerModal({
           (scanResult) => {
             if (cancelled || !scanResult) return;
             const text = scanResult.getText()?.trim();
-            if (!text || text === lastScannedRef.current) return;
-            const validIsbn = normalizeIsbn(text);
-            if (!validIsbn) return;
-            lastScannedRef.current = text;
-            if (navigator.vibrate) {
-              try {
-                navigator.vibrate(40);
-              } catch {
-                // ignore
-              }
-            }
-            void lookupIsbn(validIsbn);
+            if (text) onBarcodeDetected(text);
           }
         );
 
@@ -208,7 +289,87 @@ export function IsbnScannerModal({
       cancelled = true;
       stopCamera();
     };
-  }, [open, result, lookupLoading, scanTick, lookupIsbn, stopCamera]);
+  }, [open, result, lookupLoading, scanTick, lookupCode, stopCamera]);
+
+  // Decode a sharp still photo taken with the phone's native autofocus camera (ideal for iPhone Safari!)
+  const handlePhotoCapture = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    stopCamera();
+    setLookupLoading(true);
+    setLookupError(null);
+    setDetectedCode("מפענח ברקוד מהתמונה...");
+
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      let decoded: string | null = null;
+
+      // Try native BarcodeDetector first if supported
+      const BarcodeDetectorCtor = (
+        window as unknown as {
+          BarcodeDetector?: new (opts: {
+            formats: string[];
+          }) => NativeBarcodeDetector;
+        }
+      ).BarcodeDetector;
+
+      if (BarcodeDetectorCtor && typeof createImageBitmap === "function") {
+        try {
+          const bitmap = await createImageBitmap(file);
+          const detector = new BarcodeDetectorCtor({
+            formats: ["ean_13", "ean_8", "code_128", "upc_a", "upc_e", "itf"],
+          });
+          const hits = await detector.detect(bitmap);
+          bitmap.close();
+          if (hits[0]?.rawValue) decoded = hits[0].rawValue.trim();
+        } catch {
+          // fallback to zxing
+        }
+      }
+
+      if (!decoded) {
+        const [{ BrowserMultiFormatReader }, { BarcodeFormat, DecodeHintType }] =
+          await Promise.all([
+            import("@zxing/browser"),
+            import("@zxing/library"),
+          ]);
+        const hints = new Map();
+        hints.set(DecodeHintType.POSSIBLE_FORMATS, [
+          BarcodeFormat.EAN_13,
+          BarcodeFormat.EAN_8,
+          BarcodeFormat.CODE_128,
+          BarcodeFormat.UPC_A,
+          BarcodeFormat.UPC_E,
+          BarcodeFormat.ITF,
+        ]);
+        hints.set(DecodeHintType.TRY_HARDER, true);
+        const reader = new BrowserMultiFormatReader(hints);
+        const res = await reader.decodeFromImageUrl(objectUrl);
+        decoded = res.getText()?.trim() || null;
+      }
+
+      if (!decoded) {
+        setLookupLoading(false);
+        setDetectedCode(null);
+        setLookupError(
+          "לא הצלחנו לזהות ברקוד בתמונה. נסו לצלם מקרוב ובאור טוב, או להקליד את המספר למטה."
+        );
+        return;
+      }
+
+      await lookupCode(decoded);
+    } catch {
+      setLookupLoading(false);
+      setDetectedCode(null);
+      setLookupError(
+        "לא זוהה ברקוד חד בתמונה. נסו לצלם מקרוב יותר או להקליד את המספר שמתחת לברקוד."
+      );
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  };
 
   // Close on Escape
   useEffect(() => {
@@ -235,6 +396,7 @@ export function IsbnScannerModal({
   const handleRescan = () => {
     setResult(null);
     setLookupError(null);
+    setDetectedCode(null);
     setSaved(false);
     setManualIsbn("");
     setScanTick((t) => t + 1);
@@ -272,7 +434,7 @@ export function IsbnScannerModal({
             </div>
             <div>
               <h2 className="font-serif-he text-base font-bold text-[#231F1D] leading-tight">
-                סריקת ברקוד (ISBN)
+                סריקת ברקוד (דאנאקוד / ISBN)
               </h2>
               <p className="text-[11px] text-[#6C6259]">
                 בדיקה מיידית בספרייה שלך ובליבי
@@ -294,49 +456,71 @@ export function IsbnScannerModal({
 
         {/* Body */}
         <div className="p-4 space-y-3.5 overflow-y-auto">
+          {/* Hidden native camera photo input for crisp autofocus decoding */}
+          <input
+            ref={photoInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={(e) => void handlePhotoCapture(e)}
+            className="hidden"
+          />
+
           {/* Camera Viewfinder (when no result yet) */}
           {!result && !lookupLoading && (
-            <div className="relative rounded-2xl overflow-hidden bg-[#1A1715] aspect-[16/10] flex items-center justify-center border border-[#2F2A27]">
-              <video
-                ref={videoRef}
-                muted
-                playsInline
-                className={`w-full h-full object-cover ${
-                  cameraState === "scanning" ? "opacity-100" : "opacity-0"
-                }`}
-              />
+            <div className="space-y-2">
+              <div className="relative rounded-2xl overflow-hidden bg-[#1A1715] aspect-[16/10] flex items-center justify-center border border-[#2F2A27]">
+                <video
+                  ref={videoRef}
+                  muted
+                  playsInline
+                  className={`w-full h-full object-cover ${
+                    cameraState === "scanning" ? "opacity-100" : "opacity-0"
+                  }`}
+                />
 
-              {cameraState === "scanning" && (
-                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-                  <div className="w-60 h-28 rounded-2xl border-2 border-[#B85038] shadow-[0_0_0_999px_rgba(0,0,0,0.42)] relative">
-                    <div className="absolute inset-x-3 top-1/2 h-0.5 bg-[#B85038]/80 animate-pulse" />
+                {cameraState === "scanning" && (
+                  <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+                    <div className="w-60 h-28 rounded-2xl border-2 border-[#B85038] shadow-[0_0_0_999px_rgba(0,0,0,0.42)] relative">
+                      <div className="absolute inset-x-3 top-1/2 h-0.5 bg-[#B85038]/80 animate-pulse" />
+                    </div>
+                    <span className="mt-3 text-[11px] font-medium text-white bg-black/60 px-3 py-1 rounded-full">
+                      {detectedCode || "יש לכוון לברקוד (דאנאקוד או ISBN) בגב הספר"}
+                    </span>
                   </div>
-                  <span className="mt-3 text-[11px] font-medium text-white bg-black/55 px-3 py-1 rounded-full">
-                    יש לכוון למדבקת הברקוד בגב הספר
-                  </span>
-                </div>
-              )}
+                )}
 
-              {cameraState === "starting" && (
-                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-white/80 text-xs">
-                  <Loader2 className="w-6 h-6 animate-spin text-[#B85038]" />
-                  <span>מפעיל מצלמה...</span>
-                </div>
-              )}
+                {cameraState === "starting" && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-white/80 text-xs">
+                    <Loader2 className="w-6 h-6 animate-spin text-[#B85038]" />
+                    <span>מפעיל מצלמה...</span>
+                  </div>
+                )}
 
-              {(cameraState === "denied" || cameraState === "unsupported") && (
-                <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-5 gap-2 text-white/85">
-                  <Camera className="w-6 h-6 text-[#D98A2B]" />
-                  <p className="text-xs font-semibold">
-                    {cameraState === "denied"
-                      ? "לא ניתנה הרשאת מצלמה בדפדפן"
-                      : "המצלמה לא זמינה במכשיר זה"}
-                  </p>
-                  <p className="text-[11px] text-white/65">
-                    אפשר להקליד למטה את 13 הספרות מתחת לברקוד (מתחיל ב-978).
-                  </p>
-                </div>
-              )}
+                {(cameraState === "denied" || cameraState === "unsupported") && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-5 gap-2 text-white/85">
+                    <Camera className="w-6 h-6 text-[#D98A2B]" />
+                    <p className="text-xs font-semibold">
+                      {cameraState === "denied"
+                        ? "לא ניתנה הרשאת מצלמה בדפדפן"
+                        : "המצלמה החיה לא זמינה במכשיר זה"}
+                    </p>
+                    <p className="text-[11px] text-white/65">
+                      אפשר לצלם תמונה של הברקוד או להקליד את המספר למטה.
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Crisp still-photo capture fallback (great for iPhone Safari autofocus!) */}
+              <button
+                type="button"
+                onClick={() => photoInputRef.current?.click()}
+                className="w-full h-10 rounded-xl bg-white hover:bg-[#F4EFE7] border border-[#DED3C3] text-[#231F1D] text-xs font-semibold flex items-center justify-center gap-1.5"
+              >
+                <ImagePlus className="w-4 h-4 text-[#B85038]" />
+                לא נקלט? צילום תמונה חדה של הברקוד
+              </button>
             </div>
           )}
 
@@ -345,7 +529,9 @@ export function IsbnScannerModal({
             <div className="bg-white rounded-2xl border border-[#EAE1D4] p-6 flex flex-col items-center justify-center gap-2.5 text-center">
               <Loader2 className="w-6 h-6 text-[#B85038] animate-spin" />
               <p className="text-xs font-semibold text-[#231F1D]">
-                מחפש את הספר ובודק זמינות בליבי...
+                {detectedCode
+                  ? `נקלט ברקוד ${detectedCode} — מחפש ספר ובודק בליבי...`
+                  : "מחפש את הספר ובודק זמינות בליבי..."}
               </p>
             </div>
           )}
@@ -492,19 +678,19 @@ export function IsbnScannerModal({
             </div>
           )}
 
-          {/* Manual ISBN Input Fallback */}
+          {/* Manual Danacode / ISBN Input Fallback */}
           {!result && (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 if (manualIsbn.trim()) {
-                  void lookupIsbn(manualIsbn);
+                  void lookupCode(manualIsbn);
                 }
               }}
               className="bg-white rounded-2xl border border-[#EAE1D4] p-3 space-y-2"
             >
               <label className="text-[11px] font-semibold text-[#6C6259] block">
-                או הקלדת מספר ISBN ידנית (13 ספרות בגב הספר):
+                או הקלדת דאנאקוד / ISBN ידנית (המספר שמתחת לברקוד):
               </label>
               <div className="flex items-center gap-2">
                 <input
@@ -513,7 +699,7 @@ export function IsbnScannerModal({
                   inputMode="numeric"
                   value={manualIsbn}
                   onChange={(e) => setManualIsbn(e.target.value)}
-                  placeholder="9789655740462"
+                  placeholder="362-60278 / 9789655740462"
                   className="flex-1 h-10 px-3 rounded-xl bg-[#FAF7F2] border border-[#DED3C3] focus:border-[#B85038] outline-none text-[16px] sm:text-xs font-mono"
                 />
                 <button
