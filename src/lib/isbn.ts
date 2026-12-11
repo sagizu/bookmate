@@ -247,17 +247,36 @@ export async function lookupBookByBarcode(
   let gbFallbackCover: string | null = null;
 
   if (barcode.kind === "danacode") {
-    // Try Booknet across Danacode variants in parallel, with Steimatzky fallback
-    const [booknetLists, steiHits] = await Promise.all([
-      Promise.all(barcode.searchVariants.map((v) => searchBooknetHebrew(v, 2))),
-      searchSteimatzkyHebrew(barcode.code, 2),
-    ]);
-    const hit =
-      booknetLists.find((list) => list.length > 0)?.[0] || steiHits[0] || null;
-    if (hit) {
-      title = hit.title;
-      author = hit.author || null;
-      coverUrl = hit.coverUrl || null;
+    // Try Booknet across Danacode variants in parallel, and STRICTLY verify that the returned
+    // productId matches the scanned Danacode digits so a partial/fuzzy search NEVER returns a different book!
+    const variantSet = new Set(barcode.searchVariants.map((v) => v.replace(/^0+/, "")));
+    const booknetLists = await Promise.all(
+      barcode.searchVariants.map((v) => searchBooknetHebrew(v, 4))
+    );
+    const exactBooknetHit =
+      booknetLists
+        .flat()
+        .find((item) => {
+          const prodId = item.id.replace(/^booknet-/, "").replace(/^0+/, "");
+          return prodId.length >= 6 && variantSet.has(prodId);
+        }) || null;
+
+    if (exactBooknetHit) {
+      title = exactBooknetHit.title;
+      author = exactBooknetHit.author || null;
+      coverUrl = exactBooknetHit.coverUrl || null;
+    } else {
+      const steiHits = await searchSteimatzkyHebrew(barcode.code, 2);
+      const exactStei =
+        steiHits.find((item) => {
+          const sku = item.id.replace(/^steimatzky-/, "").replace(/^0+/, "");
+          return sku.length >= 6 && variantSet.has(sku);
+        }) || null;
+      if (exactStei) {
+        title = exactStei.title;
+        author = exactStei.author || null;
+        coverUrl = exactStei.coverUrl || null;
+      }
     }
   } else {
     const [booknetHits, gbHit] = await Promise.all([

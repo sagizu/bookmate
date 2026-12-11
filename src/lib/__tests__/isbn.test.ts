@@ -84,6 +84,24 @@ describe("normalizeBookBarcode (Israeli Danacode + ISBN)", () => {
       else process.env.GOOGLE_BOOKS_API_KEY = prevKey;
     }
   });
+
+  it("rejects fuzzy Booknet results whose productId does not match the scanned Danacode", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("booknet.co.il")) {
+        return new Response(
+          `<a href="/מוצרים/ספר-אחר-לגמרי-999888777"><h3 class="productTitle">ספר אחר לגמרי</h3></a><span class="product-author">מחבר אחר</span>`,
+          { status: 200 }
+        );
+      }
+      return new Response("", { status: 404 });
+    });
+
+    const barcode = normalizeBookBarcode("0012345678901")!;
+    const res = await lookupBookByBarcode(barcode);
+    expect(res.found).toBe(false);
+    expect(res.title).toBeNull();
+  });
 });
 
 describe("lookupBookByIsbn", () => {

@@ -53,6 +53,10 @@ export function IsbnScannerModal({
   const controlsRef = useRef<{ stop: () => void } | null>(null);
   const nativeTimerRef = useRef<number | null>(null);
   const lastScannedRef = useRef<string | null>(null);
+  const candidateFrameRef = useRef<{ code: string; count: number }>({
+    code: "",
+    count: 0,
+  });
 
   const [cameraState, setCameraState] = useState<
     "idle" | "starting" | "scanning" | "denied" | "unsupported"
@@ -150,16 +154,28 @@ export function IsbnScannerModal({
 
     let cancelled = false;
     lastScannedRef.current = null;
+    candidateFrameRef.current = { code: "", count: 0 };
     setDetectedCode(null);
     setCameraState("starting");
 
-    const onBarcodeDetected = (rawText: string) => {
+    const onBarcodeDetected = (rawText: string, requireConsensus = false) => {
       const text = rawText.trim();
       if (!text || text === lastScannedRef.current) return;
       const valid = normalizeBookBarcode(text);
       if (!valid) {
         setDetectedCode(`זוהה קוד (${text}) — נסו לכוון לברקוד הספר`);
         return;
+      }
+      if (requireConsensus) {
+        if (candidateFrameRef.current.code === text) {
+          candidateFrameRef.current.count += 1;
+        } else {
+          candidateFrameRef.current = { code: text, count: 1 };
+        }
+        if (candidateFrameRef.current.count < 2) {
+          setDetectedCode(`מאמת ברקוד (${valid.code})...`);
+          return;
+        }
       }
       lastScannedRef.current = text;
       if (navigator.vibrate) {
@@ -202,7 +218,7 @@ export function IsbnScannerModal({
           setCameraState("scanning");
 
           const detector = new BarcodeDetectorCtor({
-            formats: ["ean_13", "ean_8", "code_128", "upc_a", "upc_e", "itf"],
+            formats: ["ean_13", "ean_8", "code_128", "upc_a"],
           });
 
           let busy = false;
@@ -212,7 +228,7 @@ export function IsbnScannerModal({
             try {
               const hits = await detector.detect(videoEl);
               if (hits.length > 0 && hits[0].rawValue) {
-                onBarcodeDetected(hits[0].rawValue);
+                onBarcodeDetected(hits[0].rawValue, true);
               }
             } catch {
               // ignore frame errors
@@ -237,8 +253,6 @@ export function IsbnScannerModal({
           BarcodeFormat.EAN_8,
           BarcodeFormat.CODE_128,
           BarcodeFormat.UPC_A,
-          BarcodeFormat.UPC_E,
-          BarcodeFormat.ITF,
         ]);
         hints.set(DecodeHintType.TRY_HARDER, true);
 
@@ -319,7 +333,7 @@ export function IsbnScannerModal({
         try {
           const bitmap = await createImageBitmap(file);
           const detector = new BarcodeDetectorCtor({
-            formats: ["ean_13", "ean_8", "code_128", "upc_a", "upc_e", "itf"],
+            formats: ["ean_13", "ean_8", "code_128", "upc_a"],
           });
           const hits = await detector.detect(bitmap);
           bitmap.close();
@@ -341,8 +355,6 @@ export function IsbnScannerModal({
           BarcodeFormat.EAN_8,
           BarcodeFormat.CODE_128,
           BarcodeFormat.UPC_A,
-          BarcodeFormat.UPC_E,
-          BarcodeFormat.ITF,
         ]);
         hints.set(DecodeHintType.TRY_HARDER, true);
         const reader = new BrowserMultiFormatReader(hints);
