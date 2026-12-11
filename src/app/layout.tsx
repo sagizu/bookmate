@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Frank_Ruhl_Libre, Heebo } from "next/font/google";
+import { Analytics } from "@vercel/analytics/next";
 import "./globals.css";
 
 const heebo = Heebo({
@@ -49,6 +50,7 @@ export default function RootLayout({
     >
       <body className="min-h-dvh bg-[#FAF7F2] text-[#231F1D] antialiased selection:bg-[#B85038]/20">
         {children}
+        <Analytics />
       </body>
     </html>
   );

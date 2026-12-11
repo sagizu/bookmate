@@ -3,16 +3,20 @@
 import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Bug,
   CloudCheck,
   Library,
+  Lightbulb,
   LogIn,
   LogOut,
+  MessageSquareHeart,
   Share2,
   Smartphone,
   Upload,
   X,
 } from "lucide-react";
 import { sanitizeLibbyLibraryKey } from "@/lib/book-urls";
+import { buildFeedbackIssueUrl } from "@/lib/growth";
 
 interface AccountSettingsModalProps {
   open: boolean;
@@ -313,6 +317,57 @@ export function AccountSettingsModal({
                 שיתוף קישור ל&ldquo;מדף המומלץ שלי&rdquo;
               </button>
             )}
+          </div>
+
+          {/* Feedback & Bug Report */}
+          <div className="bg-white rounded-2xl p-4 border border-[#EAE1D4] space-y-2.5">
+            <div className="flex items-center gap-2">
+              <MessageSquareHeart className="w-4 h-4 text-[#B85038]" />
+              <h3 className="text-sm font-bold text-[#231F1D]">
+                משוב, דיווח באג והצעות
+              </h3>
+            </div>
+            <p className="text-xs text-[#6C6259] leading-relaxed">
+              נתקלת בבעיה או יש לך רעיון שיהפוך את BookMate לטוב יותר? פתיחת דיווח מהיר (ללא שליחת פרטים אישיים).
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <a
+                href={buildFeedbackIssueUrl("bug", {
+                  isMobile:
+                    typeof window !== "undefined" &&
+                    window.innerWidth < 768,
+                  isStandalone:
+                    typeof window !== "undefined" &&
+                    Boolean(
+                      window.matchMedia?.("(display-mode: standalone)")?.matches
+                    ),
+                })}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="h-9 rounded-xl bg-[#FAF7F2] hover:bg-[#EFE7DA] border border-[#DED3C3] text-[#231F1D] text-xs font-semibold flex items-center justify-center gap-1.5"
+              >
+                <Bug className="w-3.5 h-3.5 text-[#B85038]" />
+                דיווח על באג
+              </a>
+              <a
+                href={buildFeedbackIssueUrl("feature", {
+                  isMobile:
+                    typeof window !== "undefined" &&
+                    window.innerWidth < 768,
+                  isStandalone:
+                    typeof window !== "undefined" &&
+                    Boolean(
+                      window.matchMedia?.("(display-mode: standalone)")?.matches
+                    ),
+                })}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="h-9 rounded-xl bg-[#FAF7F2] hover:bg-[#EFE7DA] border border-[#DED3C3] text-[#285D4D] text-xs font-semibold flex items-center justify-center gap-1.5"
+              >
+                <Lightbulb className="w-3.5 h-3.5 text-[#285D4D]" />
+                הצעה לפיצ&apos;ר
+              </a>
+            </div>
           </div>
 
           {/* PWA Install Tip */}

@@ -25,6 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { LibraryTab } from "@/components/LibraryTab";
+import { PwaInstallBanner } from "@/components/PwaInstallBanner";
 import { auth, googleProvider } from "@/lib/firebase";
 import { buildSharedShelfUrl } from "@/lib/shelf-share";
 import {
@@ -846,6 +847,11 @@ export function BookMateApp() {
               </button>
             </div>
           </div>
+        )}
+
+        {/* Smart PWA Install Banner (hidden in standalone mode or while guest backup nudge is active) */}
+        {!(isGuest && myBooks.length >= 3 && !guestNudgeDismissed) && (
+          <PwaInstallBanner bookCount={myBooks.length} />
         )}
 
         {activeTab === "library" ? (
