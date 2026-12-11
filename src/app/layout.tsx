@@ -1,18 +1,24 @@
 import type { Metadata, Viewport } from "next";
-import { Frank_Ruhl_Libre, Heebo } from "next/font/google";
+import { Bona_Nova, Fraunces, IBM_Plex_Sans_Hebrew } from "next/font/google";
 import { Analytics } from "@vercel/analytics/next";
 import "./globals.css";
 
-const heebo = Heebo({
+const sansHe = IBM_Plex_Sans_Hebrew({
   subsets: ["hebrew", "latin"],
   weight: ["400", "500", "600", "700"],
-  variable: "--font-heebo",
+  variable: "--font-sans-he",
 });
 
-const frankRuhl = Frank_Ruhl_Libre({
+const serifHe = Bona_Nova({
   subsets: ["hebrew", "latin"],
-  weight: ["500", "700"],
-  variable: "--font-frank",
+  weight: ["400", "700"],
+  variable: "--font-serif-he",
+});
+
+const logoFont = Fraunces({
+  subsets: ["latin"],
+  weight: ["600", "700"],
+  variable: "--font-logo",
 });
 
 export const metadata: Metadata = {
@@ -46,7 +52,7 @@ export default function RootLayout({
     <html
       lang="he"
       dir="rtl"
-      className={`${heebo.variable} ${frankRuhl.variable}`}
+      className={`${sansHe.variable} ${serifHe.variable} ${logoFont.variable}`}
     >
       <body className="min-h-dvh bg-[#FAF7F2] text-[#231F1D] antialiased selection:bg-[#B85038]/20">
         {children}

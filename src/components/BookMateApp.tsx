@@ -9,6 +9,7 @@ import {
   signInWithPopup,
   signInWithRedirect,
   signOut,
+  updateProfile,
   type User,
 } from "firebase/auth";
 import {
@@ -125,6 +126,7 @@ export function BookMateApp() {
   const [scannerOpen, setScannerOpen] = useState(false);
   const [cloudAnnualGoal, setCloudAnnualGoal] = useState<number | null>(null);
   const [libbyLibraryKey, setLibbyLibraryKey] = useState<string>("telaviv");
+  const [customDisplayName, setCustomDisplayName] = useState<string | null>(null);
   const [guestNudgeDismissed, setGuestNudgeDismissed] = useState(() => {
     if (typeof window === "undefined") return false;
     try {
@@ -155,20 +157,29 @@ export function BookMateApp() {
           nextUser.isAnonymous || !nextUser.email || !nextUser.emailVerified;
 
         try {
-          await upsertUserProfile({
-            uid: nextUser.uid,
-            displayName: guest
+          const prefs = await fetchUserPreferences(nextUser.uid);
+          const resolvedDisplayName =
+            prefs.displayName && prefs.displayName !== "מצב אורח"
+              ? prefs.displayName
+              : guest
               ? "מצב אורח"
               : nextUser.displayName ||
                 nextUser.email?.split("@")[0] ||
-                "קורא ב-BookMate",
+                "קורא ב-BookMate";
+          await upsertUserProfile({
+            uid: nextUser.uid,
+            displayName: resolvedDisplayName,
             email: guest ? null : nextUser.email,
             photoURL: guest ? null : nextUser.photoURL,
             isGuest: guest,
           });
-          const prefs = await fetchUserPreferences(nextUser.uid);
           setCloudAnnualGoal(prefs.annualGoal);
           setLibbyLibraryKey(prefs.libbyLibraryKey || "telaviv");
+          setCustomDisplayName(
+            prefs.displayName && prefs.displayName !== "מצב אורח"
+              ? prefs.displayName
+              : null
+          );
         } catch (err) {
           console.error("Profile sync warning:", err);
         }
@@ -178,6 +189,7 @@ export function BookMateApp() {
         setDismissed([]);
         setCloudAnnualGoal(null);
         setLibbyLibraryKey("telaviv");
+        setCustomDisplayName(null);
         setFormOpen(false);
         setEditingBook(null);
         setImportOpen(false);
@@ -678,7 +690,7 @@ export function BookMateApp() {
             <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-[#C75B42] to-[#9E3E28] mx-auto flex items-center justify-center text-white shadow-md">
               <BookOpen className="w-8 h-8" />
             </div>
-            <h1 className="font-serif-he text-3xl font-bold text-[#231F1D]">
+            <h1 className="font-logo text-3xl font-bold text-[#231F1D]">
               BookMate
             </h1>
             <p className="text-sm text-[#6C6259] leading-relaxed">
@@ -750,6 +762,14 @@ export function BookMateApp() {
   }
 
   const isGuest = user.isAnonymous || !user.email || !user.emailVerified;
+  const fallbackName = isGuest
+    ? "מצב אורח"
+    : user.displayName || user.email?.split("@")[0] || "קורא ב-BookMate";
+  const resolvedUserName = customDisplayName || fallbackName;
+  const headerGreeting =
+    !customDisplayName && isGuest
+      ? "מצב אורח"
+      : `שלום, ${resolvedUserName.split(" ")[0]}`;
 
   return (
     <div className="min-h-dvh flex flex-col max-w-2xl mx-auto">
@@ -761,13 +781,11 @@ export function BookMateApp() {
               <BookOpen className="w-5 h-5" />
             </div>
             <div>
-              <h1 className="font-serif-he text-xl font-bold text-[#231F1D] leading-none">
+              <h1 className="font-logo text-xl font-bold text-[#231F1D] leading-none">
                 BookMate
               </h1>
               <p className="text-[11px] text-[#6C6259] mt-0.5">
-                {isGuest
-                  ? "מצב אורח"
-                  : `שלום, ${(user.displayName || user.email || "").split(" ")[0]}`}
+                {headerGreeting}
               </p>
             </div>
           </div>
@@ -1011,11 +1029,23 @@ export function BookMateApp() {
         <AccountSettingsModal
           open={settingsOpen}
           userEmail={user.email}
-          userName={user.displayName || user.email || "מצב אורח"}
+          userName={resolvedUserName}
           isGuest={isGuest}
           bookCount={myBooks.length}
           libbyLibraryKey={libbyLibraryKey}
           onChangeLibbyLibraryKey={handleChangeLibbyLibraryKey}
+          onUpdateDisplayName={async (nextName) => {
+            const clean = nextName.trim().slice(0, 60);
+            if (!clean) return;
+            await saveUserPreferences(user.uid, { displayName: clean });
+            try {
+              await updateProfile(user, { displayName: clean });
+            } catch {
+              // Firestore already persisted the displayName
+            }
+            setCustomDisplayName(clean);
+            showToast(`שם התצוגה עודכן ל-"${clean}"`);
+          }}
           onOpenImport={() => setImportOpen(true)}
           onShareTopShelf={handleShareTopShelf}
           onClose={handleCloseSettings}

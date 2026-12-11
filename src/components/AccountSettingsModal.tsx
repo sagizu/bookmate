@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Bug,
+  Check,
   CloudCheck,
   Library,
   Lightbulb,
@@ -26,6 +27,7 @@ interface AccountSettingsModalProps {
   bookCount: number;
   libbyLibraryKey: string;
   onChangeLibbyLibraryKey: (key: string) => Promise<void>;
+  onUpdateDisplayName?: (nextName: string) => Promise<void>;
   onOpenImport: () => void;
   onShareTopShelf?: () => Promise<void>;
   onClose: () => void;
@@ -47,6 +49,7 @@ export function AccountSettingsModal({
   bookCount,
   libbyLibraryKey,
   onChangeLibbyLibraryKey,
+  onUpdateDisplayName,
   onOpenImport,
   onShareTopShelf,
   onClose,
@@ -57,6 +60,9 @@ export function AccountSettingsModal({
   const [confirmGuestSignOut, setConfirmGuestSignOut] = useState(false);
   const [customLibbyDraft, setCustomLibbyDraft] = useState("");
   const [savingLibby, setSavingLibby] = useState(false);
+  const [displayNameDraft, setDisplayNameDraft] = useState("");
+  const [savingName, setSavingName] = useState(false);
+  const [nameSaved, setNameSaved] = useState(false);
 
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -68,6 +74,8 @@ export function AccountSettingsModal({
     }
     const isPreset = LIBBY_PRESETS.some((p) => p.key === libbyLibraryKey);
     setCustomLibbyDraft(isPreset ? "" : libbyLibraryKey);
+    setDisplayNameDraft(userName === "מצב אורח" ? "" : userName);
+    setNameSaved(false);
 
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
@@ -75,11 +83,24 @@ export function AccountSettingsModal({
       if (e.key === "Escape") onCloseRef.current();
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => {
+    const handleSaveDisplayName = async () => {
+    const trimmed = displayNameDraft.trim().slice(0, 60);
+    if (!trimmed || !onUpdateDisplayName || savingName) return;
+    setSavingName(true);
+    setNameSaved(false);
+    try {
+      await onUpdateDisplayName(trimmed);
+      setNameSaved(true);
+    } finally {
+      setSavingName(false);
+    }
+  };
+
+  return () => {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [open, libbyLibraryKey]);
+  }, [open, libbyLibraryKey, userName]);
 
   if (!open) return null;
 
@@ -99,6 +120,19 @@ export function AccountSettingsModal({
       await onChangeLibbyLibraryKey(safe);
     } finally {
       setSavingLibby(false);
+    }
+  };
+
+  const handleSaveDisplayName = async () => {
+    const trimmed = displayNameDraft.trim().slice(0, 60);
+    if (!trimmed || !onUpdateDisplayName || savingName) return;
+    setSavingName(true);
+    setNameSaved(false);
+    try {
+      await onUpdateDisplayName(trimmed);
+      setNameSaved(true);
+    } finally {
+      setSavingName(false);
     }
   };
 
@@ -134,7 +168,7 @@ export function AccountSettingsModal({
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <p className="font-semibold text-sm text-[#231F1D] truncate">
-                  {isGuest ? "מצב אורח" : userName}
+                  {userName || (isGuest ? "מצב אורח" : "")}
                 </p>
                 <p className="text-xs text-[#6C6259] truncate mt-0.5">
                   {isGuest
@@ -157,6 +191,54 @@ export function AccountSettingsModal({
                 {isGuest ? "יציאה" : "התנתקות"}
               </button>
             </div>
+
+            {/* Editable Display Name */}
+            {onUpdateDisplayName && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleSaveDisplayName();
+                }}
+                className="pt-2 border-t border-[#F0E9DE] space-y-1.5"
+              >
+                <label className="text-[11px] font-semibold text-[#6C6259] block">
+                  שם תצוגה (יופיע בכותרת במקום המייל):
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={displayNameDraft}
+                    onChange={(e) => {
+                      setDisplayNameDraft(e.target.value);
+                      setNameSaved(false);
+                    }}
+                    placeholder="השם או הכינוי שלך..."
+                    className="flex-1 h-9 px-3 rounded-xl bg-[#FAF7F2] border border-[#DED3C3] focus:border-[#B85038] text-[16px] sm:text-xs outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingName || !displayNameDraft.trim()}
+                    className={`h-9 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1 shrink-0 transition-colors disabled:opacity-40 ${
+                      nameSaved
+                        ? "bg-[#285D4D] text-white"
+                        : "bg-[#231F1D] hover:bg-[#3A3431] text-white"
+                    }`}
+                  >
+                    {nameSaved ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        נשמר
+                      </>
+                    ) : savingName ? (
+                      "שומר..."
+                    ) : (
+                      "שמירה"
+                    )}
+                  </button>
+                </div>
+              </form>
+            )}
 
             {confirmGuestSignOut && isGuest && (
               <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-2.5">
@@ -250,7 +332,20 @@ export function AccountSettingsModal({
             <div className="flex flex-wrap gap-1.5">
               {LIBBY_PRESETS.map((preset) => {
                 const active = libbyLibraryKey === preset.key;
-                return (
+                const handleSaveDisplayName = async () => {
+    const trimmed = displayNameDraft.trim().slice(0, 60);
+    if (!trimmed || !onUpdateDisplayName || savingName) return;
+    setSavingName(true);
+    setNameSaved(false);
+    try {
+      await onUpdateDisplayName(trimmed);
+      setNameSaved(true);
+    } finally {
+      setSavingName(false);
+    }
+  };
+
+  return (
                   <button
                     key={preset.key}
                     type="button"

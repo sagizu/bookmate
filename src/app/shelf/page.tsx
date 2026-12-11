@@ -43,7 +43,7 @@ export default async function SharedShelfPage({ searchParams }: ShelfPageProps) 
         <div className="flex items-center justify-between gap-3">
           <Link
             href="/"
-            className="inline-flex items-center gap-2 text-[#231F1D] font-serif-he font-bold text-lg"
+            className="inline-flex items-center gap-2 text-[#231F1D] font-logo font-bold text-lg"
           >
             <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-[#C75B42] to-[#9E3E28] inline-flex items-center justify-center text-white">
               <BookOpen className="w-4 h-4" />

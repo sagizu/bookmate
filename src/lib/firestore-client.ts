@@ -166,12 +166,15 @@ export async function upsertUserProfile(profile: {
 export interface UserPreferences {
   annualGoal: number | null;
   libbyLibraryKey: string | null;
+  displayName: string | null;
 }
 
 export async function fetchUserPreferences(uid: string): Promise<UserPreferences> {
   try {
     const snap = await getDoc(doc(db, "users", uid));
-    if (!snap.exists()) return { annualGoal: null, libbyLibraryKey: null };
+    if (!snap.exists()) {
+      return { annualGoal: null, libbyLibraryKey: null, displayName: null };
+    }
     const data = snap.data();
     const goal =
       typeof data.annualGoal === "number" &&
@@ -184,9 +187,13 @@ export async function fetchUserPreferences(uid: string): Promise<UserPreferences
       /^[a-z0-9-]{1,40}$/.test(data.libbyLibraryKey)
         ? data.libbyLibraryKey
         : null;
-    return { annualGoal: goal, libbyLibraryKey: libbyKey };
+    const displayName =
+      typeof data.displayName === "string" && data.displayName.trim().length > 0
+        ? data.displayName.trim().slice(0, 100)
+        : null;
+    return { annualGoal: goal, libbyLibraryKey: libbyKey, displayName };
   } catch {
-    return { annualGoal: null, libbyLibraryKey: null };
+    return { annualGoal: null, libbyLibraryKey: null, displayName: null };
   }
 }
 
@@ -207,6 +214,12 @@ export async function saveUserPreferences(
     const cleaned = prefs.libbyLibraryKey?.trim().toLowerCase() || null;
     payload.libbyLibraryKey =
       cleaned && /^[a-z0-9-]{1,40}$/.test(cleaned) ? cleaned : null;
+  }
+  if ("displayName" in prefs) {
+    const cleanedName = prefs.displayName?.trim().slice(0, 100) || "";
+    if (cleanedName.length >= 1) {
+      payload.displayName = cleanedName;
+    }
   }
   await updateDoc(doc(db, "users", uid), payload);
 }

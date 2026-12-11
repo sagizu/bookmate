@@ -69,8 +69,8 @@ export function getModelCandidates(customOrder?: string[]): string[] {
     ? [configured, ...customOrder]
     : [
         configured,
-        "gemini-3.5-flash",
         "gemini-3-flash-preview",
+        "gemini-3.5-flash",
         "gemini-3.5-flash-lite",
       ];
   return [...new Set(base.filter((m): m is string => Boolean(m)))];
@@ -514,10 +514,10 @@ export async function generateRecommendations(
       : "",
     formatBooksSection(
       "אהובים מאוד (ציון 9-10 — מסודרים מהאחרון שנקרא)",
-      loved.slice(0, 25),
+      loved.slice(0, 18),
       3
     ),
-    formatBooksSection("אהובים (ציון 7-8)", liked.slice(0, 15)),
+    formatBooksSection("אהובים (ציון 7-8)", liked.slice(0, 12)),
     formatBooksSection("אהובים במידה בינונית (ציון 6)", neutral.slice(0, 8)),
     formatBooksSection(
       "פחות התחברתי (ציון 1-5 — להימנע מהסגנון הזה!)",
@@ -699,8 +699,8 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
         },
       }),
     undefined,
-    17_000,
-    38_000
+    13_000,
+    40_000
   );
 
   const rawText = genRes.text || "[]";
