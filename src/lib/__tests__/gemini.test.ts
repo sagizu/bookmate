@@ -21,13 +21,14 @@ describe("detectRequestedGenre", () => {
 });
 
 describe("getModelCandidates", () => {
-  it("prioritizes gemini-3-flash-preview before gemini-3.5-flash and lite", () => {
+  it("prioritizes fast reliable Flash models with dual lite fallbacks", () => {
     const prev = process.env.GEMINI_MODEL;
     delete process.env.GEMINI_MODEL;
     try {
       expect(getModelCandidates()).toEqual([
+        "gemini-3.6-flash",
         "gemini-3-flash-preview",
-        "gemini-3.5-flash",
+        "gemini-3.1-flash-lite",
         "gemini-3.5-flash-lite",
       ]);
     } finally {
