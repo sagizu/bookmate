@@ -3,6 +3,7 @@ import { NextRequest } from "next/server";
 import type { GoogleGenAI } from "@google/genai";
 import { verifyFirebaseIdToken } from "@/lib/auth-server";
 import { generateWithFallback } from "@/lib/gemini";
+import { GET as isbnGet } from "@/app/api/books/isbn/route";
 import { GET as metadataGet } from "@/app/api/books/metadata/route";
 import { GET as seriesGet } from "@/app/api/books/series/route";
 import { POST as recommendPost } from "@/app/api/recommend/route";
@@ -36,11 +37,16 @@ describe("API Route Auth & Size Contracts", () => {
       })
     );
     expect(recRes.status).toBe(401);
+
+    const isbnRes = await isbnGet(
+      new NextRequest("http://localhost:3000/api/books/isbn?isbn=0036200060278")
+    );
+    expect(isbnRes.status).toBe(401);
   });
 });
 
 describe("generateWithFallback deadline & fallback behavior", () => {
-  it("falls back to next model on 404/timeout and enforces totalBudgetMs", async () => {
+  it("falls back to next model on 404/503/timeout and enforces totalBudgetMs", async () => {
     const fakeAi = {} as GoogleGenAI;
     const called: string[] = [];
 
@@ -51,16 +57,19 @@ describe("generateWithFallback deadline & fallback behavior", () => {
         if (model === "m1") {
           throw new Error("404 NOT_FOUND");
         }
-        return "ok-from-m2";
+        if (model === "m2") {
+          throw new Error("503 UNAVAILABLE");
+        }
+        return "ok-from-m3";
       },
       ["m1", "m2", "m3"],
       5000,
       10000
     );
 
-    expect(result).toBe("ok-from-m2");
-    expect(modelUsed).toBe("m2");
-    expect(called).toEqual(["m1", "m2"]);
+    expect(result).toBe("ok-from-m3");
+    expect(modelUsed).toBe("m3");
+    expect(called).toEqual(["m1", "m2", "m3"]);
   });
 
   it("stops retrying when totalBudgetMs is exhausted", async () => {
