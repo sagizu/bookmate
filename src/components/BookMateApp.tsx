@@ -18,6 +18,7 @@ import {
   Library,
   Loader2,
   Plus,
+  ScanBarcode,
   Settings,
   Share2,
   Sparkles,
@@ -28,6 +29,7 @@ import { LibraryTab } from "@/components/LibraryTab";
 import { PwaInstallBanner } from "@/components/PwaInstallBanner";
 import { auth, googleProvider } from "@/lib/firebase";
 import { buildSharedShelfUrl } from "@/lib/shelf-share";
+import type { IsbnLookupResult } from "@/lib/isbn";
 import {
   createBook,
   createBooksBatch,
@@ -63,6 +65,11 @@ const AccountSettingsModal = dynamic(
 const ImportBooksModal = dynamic(
   () =>
     import("@/components/ImportBooksModal").then((m) => m.ImportBooksModal),
+  { ssr: false }
+);
+const IsbnScannerModal = dynamic(
+  () =>
+    import("@/components/IsbnScannerModal").then((m) => m.IsbnScannerModal),
   { ssr: false }
 );
 const RecommendationsTab = dynamic(
@@ -115,6 +122,7 @@ export function BookMateApp() {
   } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [cloudAnnualGoal, setCloudAnnualGoal] = useState<number | null>(null);
   const [libbyLibraryKey, setLibbyLibraryKey] = useState<string>("telaviv");
   const [guestNudgeDismissed, setGuestNudgeDismissed] = useState(() => {
@@ -767,6 +775,16 @@ export function BookMateApp() {
           <div className="flex items-center gap-2">
             <button
               type="button"
+              onClick={() => setScannerOpen(true)}
+              aria-label="סריקת ברקוד ISBN"
+              title="סריקת ברקוד ספר"
+              className="w-10 h-10 rounded-xl bg-white border border-[#EAE1D4] hover:bg-[#F4EFE7] flex items-center justify-center text-[#524942] transition-colors"
+            >
+              <ScanBarcode className="w-4 h-4 text-[#285D4D]" />
+            </button>
+
+            <button
+              type="button"
               onClick={handleShareApp}
               aria-label="שיתוף האפליקציה"
               title="שיתוף עם חברים"
@@ -1013,6 +1031,42 @@ export function BookMateApp() {
           existingBooks={myBooks}
           onClose={handleCloseImport}
           onImportBooks={handleImportBooks}
+        />
+      )}
+
+      {scannerOpen && (
+        <IsbnScannerModal
+          open={scannerOpen}
+          existingBooks={myBooks}
+          libbyLibraryKey={libbyLibraryKey}
+          getIdToken={getIdToken}
+          onClose={() => setScannerOpen(false)}
+          onQuickSaveWantToRead={async (item: IsbnLookupResult) => {
+            if (!user || !item.title) return;
+            await createBook(user.uid, {
+              title: item.title,
+              author: item.author || "",
+              genre: item.genre,
+              pages: item.pages,
+              coverUrl: item.coverUrl,
+              status: "want_to_read",
+              rating: null,
+              notes: "",
+              source: "print",
+              libbyId: item.libby?.libbyId || null,
+              finishedAt: null,
+            });
+            showToast(`"${item.title}" נשמר ב"רוצה לקרוא"`);
+          }}
+          onOpenFullForm={(item: IsbnLookupResult) => {
+            setScannerOpen(false);
+            setEditingBook(null);
+            setPrefillBook({
+              title: item.title || "",
+              author: item.author || undefined,
+            });
+            setFormOpen(true);
+          }}
         />
       )}
 
