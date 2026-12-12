@@ -23,6 +23,7 @@ import {
   Settings,
   Share2,
   Sparkles,
+  Upload,
   UserRound,
   X,
 } from "lucide-react";
@@ -694,10 +695,36 @@ export function BookMateApp() {
               BookMate
             </h1>
             <p className="text-sm text-[#6C6259] leading-relaxed">
-              הספרייה האישית שלכם עם ציונים והמלצות AI מדויקות לספרים ב&ldquo;עברית&rdquo;
-              וב&ldquo;ליבי&rdquo; (הספרייה הדיגיטלית).
+              המדף החכם לקוראים בעברית — ספרייה אישית, זמינות חיה בליבי והמלצות AI מדויקות.
             </p>
           </div>
+
+          <ul className="text-right space-y-2 bg-[#FAF7F2] rounded-2xl p-3.5 border border-[#EFE7DA] text-xs text-[#3B332E]">
+            <li className="flex items-center gap-2.5">
+              <span className="w-7 h-7 rounded-lg bg-[#285D4D]/12 text-[#285D4D] flex items-center justify-center shrink-0">
+                <ScanBarcode className="w-3.5 h-3.5" />
+              </span>
+              <span>
+                <strong>סריקת ברקוד בחנות</strong> — בדיקה בשנייה אם הספר זמין בחינם בליבי
+              </span>
+            </li>
+            <li className="flex items-center gap-2.5">
+              <span className="w-7 h-7 rounded-lg bg-[#B85038]/12 text-[#B85038] flex items-center justify-center shrink-0">
+                <Sparkles className="w-3.5 h-3.5" />
+              </span>
+              <span>
+                <strong>המלצות AI בעברית</strong> — לפי הדירוגים, ההערות והז&apos;אנר שבא לך
+              </span>
+            </li>
+            <li className="flex items-center gap-2.5">
+              <span className="w-7 h-7 rounded-lg bg-[#D98A2B]/15 text-[#9E6014] flex items-center justify-center shrink-0">
+                <Upload className="w-3.5 h-3.5" />
+              </span>
+              <span>
+                <strong>מעקב סדרות וייבוא מ-Goodreads</strong> — 100% חינם, גם בלי הרשמה
+              </span>
+            </li>
+          </ul>
 
           <div className="space-y-2.5">
             <button

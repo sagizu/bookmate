@@ -22,10 +22,26 @@ const logoFont = Fraunces({
 });
 
 export const metadata: Metadata = {
-  title: "BookMate — הספרייה האישית והמלצות AI",
+  metadataBase: new URL("https://bookmate-il.vercel.app"),
+  title: "BookMate — המדף החכם לקוראים בעברית",
   description:
-    "ספריית ספרים אישית עם ציונים והמלצות AI מדויקות לספרים בעברית (עברית וליבי בית אריאלה)",
+    "ספריית ספרים אישית עם סריקת ברקוד בחנות, בדיקת זמינות חיה בליבי, מעקב סדרות והמלצות AI מדויקות בעברית — 100% חינם.",
   manifest: "/manifest.json",
+  openGraph: {
+    title: "BookMate — המדף החכם לקוראים בעברית",
+    description:
+      "סריקת ברקוד ובדיקת זמינות חיה בליבי, מעקב סדרות, ייבוא מ-Goodreads והמלצות AI אישיות בעברית — 100% חינם.",
+    url: "https://bookmate-il.vercel.app",
+    siteName: "BookMate",
+    locale: "he_IL",
+    type: "website",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "BookMate — המדף החכם לקוראים בעברית",
+    description:
+      "סריקת ברקוד בחנות, בדיקת זמינות חיה בליבי והמלצות AI מותאמות אישית בעברית.",
+  },
   appleWebApp: {
     capable: true,
     statusBarStyle: "default",

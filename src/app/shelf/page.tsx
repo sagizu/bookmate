@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { BookOpen, BookmarkPlus, ExternalLink, Sparkles, Star } from "lucide-react";
 import { buildEvritSearchUrl, buildGoodreadsUrl } from "@/lib/book-urls";
@@ -5,6 +6,31 @@ import { buildAddBookDeepLink, decodeSharedShelf } from "@/lib/shelf-share";
 
 interface ShelfPageProps {
   searchParams: Promise<{ d?: string }>;
+}
+
+export async function generateMetadata({
+  searchParams,
+}: ShelfPageProps): Promise<Metadata> {
+  const params = await searchParams;
+  const shelf = decodeSharedShelf(params.d);
+  if (!shelf) {
+    return {
+      title: "מדף מומלצים — BookMate",
+    };
+  }
+  const title = `המדף המומלץ של ${shelf.n} — BookMate`;
+  const description = `${shelf.b.length} ספרים אהובים במיוחד — אפשר לשמור כל ספר לרשימת "רוצה לקרוא" בלחיצה.`;
+  return {
+    title,
+    description,
+    openGraph: {
+      title,
+      description,
+      siteName: "BookMate",
+      locale: "he_IL",
+      type: "website",
+    },
+  };
 }
 
 export default async function SharedShelfPage({ searchParams }: ShelfPageProps) {
