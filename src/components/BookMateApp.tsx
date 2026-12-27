@@ -940,6 +940,7 @@ export function BookMateApp() {
           />
         ) : activeTab === "recommend" ? (
           <RecommendationsTab
+            userId={user.uid}
             books={myBooks}
             dismissed={dismissed}
             libbyLibraryKey={libbyLibraryKey}
