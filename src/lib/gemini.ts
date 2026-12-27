@@ -69,7 +69,6 @@ export function getModelCandidates(customOrder?: string[]): string[] {
     ? [configured, ...customOrder]
     : [
         configured,
-        "gemini-3.6-flash",
         "gemini-3-flash-preview",
         "gemini-3.1-flash-lite",
         "gemini-3.5-flash-lite",
@@ -700,8 +699,8 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
         },
       }),
     undefined,
-    14_000,
-    42_000
+    18_000,
+    38_000
   );
 
   const rawText = genRes.text || "[]";
