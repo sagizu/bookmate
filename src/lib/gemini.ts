@@ -70,8 +70,8 @@ export function getModelCandidates(customOrder?: string[]): string[] {
     : [
         configured,
         "gemini-3-flash-preview",
-        "gemini-3.1-flash-lite",
         "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
       ];
   return [...new Set(base.filter((m): m is string => Boolean(m)))];
 }
@@ -162,14 +162,20 @@ export async function generateWithFallback<T>(
       : null;
   let lastError: unknown = null;
 
-  for (const model of models) {
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    const remainingModels = models.length - i;
     let attemptTimeout = timeoutMs;
     if (deadline !== null) {
       const remaining = deadline - Date.now();
       if (remaining <= 0 || (lastError !== null && remaining < 1_000)) {
         break;
       }
-      attemptTimeout = Math.min(timeoutMs, remaining);
+      // Guarantee that remaining fallback models are never starved to < 10s
+      const reservedForRest =
+        remainingModels > 1 ? Math.min(10_000 * (remainingModels - 1), remaining * 0.55) : 0;
+      const maxForThisAttempt = Math.max(1_000, Math.floor(remaining - reservedForRest));
+      attemptTimeout = Math.min(timeoutMs, remaining, maxForThisAttempt);
     }
 
     try {
@@ -700,7 +706,7 @@ ${excludeTitles.length > 0 ? excludeTitles.map((t) => `- ${t}`).join("\n") : "א
       }),
     undefined,
     18_000,
-    38_000
+    40_000
   );
 
   const rawText = genRes.text || "[]";
