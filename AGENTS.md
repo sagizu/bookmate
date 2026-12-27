@@ -18,7 +18,9 @@ After EVERY `vercel deploy --prod --yes` (even for small UI or new feature chang
    - `GET /api/books/isbn` exact Israeli Danacode match (`0036200060278` → `המטופלת השקטה`, `336` pages), garbage Danacode rejection (`found: false`), invalid ISBN `400`
    - `GET /api/books/search` Hebrew autocomplete non-empty results
 3. Confirm GitHub Actions CI (`CI` workflow on `main`) completed with `conclusion: success`.
-4. Never declare a release "done" if ANY check in `verify:prod` or CI fails.
+4. For any UI feature or GitHub issue, verify the live UI in the browser on `https://bookmate-il.vercel.app` (including visual check) BEFORE closing the issue.
+5. **Never auto-close GitHub Issues via `Fixes #N` / `Closes #N` in commit messages** before live production verification succeeds — reference `Ref #N` in commits, deploy, verify live (`verify:prod` + browser UI check), and only then close/report the issue.
+6. Never declare a release "done" if ANY check in `verify:prod` or CI fails.
 
 ## 3. Agent Team Responsibilities
 - **QA Engineer (Live Tester):** Mandatory on every production release — runs `npm run verify:prod` and inspects Vercel logs immediately on any 5xx.
